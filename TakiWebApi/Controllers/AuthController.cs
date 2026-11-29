@@ -349,10 +349,19 @@ public class AuthController : ControllerBase
     [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("auth")]
     [AllowAnonymous]
     public async Task<IActionResult> Register([FromBody] RegisterRequest request,
-        [FromServices] IUserNotificationSettingRepository notificationSettings)
+        [FromServices] IUserNotificationSettingRepository notificationSettings,
+        [FromServices] IOtpService otp)
     {
         try
         {
+            // Telefon numarası SMS koduyla doğrulanmadan hesap açılmaz
+            // (Otp:RequiredForRegister=false ile kapatılabilir).
+            if (_configuration["Otp:RequiredForRegister"] != "false" &&
+                !otp.ValidateToken(request.VerificationToken, request.PhoneNumber, "register"))
+            {
+                return BadRequest(new { Success = false, Message = "Telefon numarası doğrulanmadı. Lütfen SMS kodunu yeniden iste." });
+            }
+
             // Check if user already exists
             var existingUser = await FindUserByPhoneAsync(request.PhoneNumber);
             if (existingUser != null)
@@ -672,6 +681,9 @@ public class RegisterRequest
     // KVKK / kullanım koşulları onayları (kayıt ekranındaki kutular).
     public bool AgeConfirmed { get; set; }
     public bool MarketingConsent { get; set; }
+
+    // SMS doğrulamasından (api/Auth/otp/verify) dönen jeton.
+    public string? VerificationToken { get; set; }
 }
 
 public class ValidateTokenRequest

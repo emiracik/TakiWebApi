@@ -115,6 +115,10 @@ builder.Services.AddSignalR();
 builder.Services.AddSingleton<IRealtimeNotifier, RealtimeNotifier>();
 builder.Services.AddSingleton<IPushNotificationService, PushNotificationService>();
 
+// SMS doğrulama (OTP) — NetGSM. Ayar: "NetGsm" bölümü (appsettings.Production.json).
+builder.Services.AddHttpClient<ISmsSender, NetGsmSmsSender>();
+builder.Services.AddScoped<IOtpService, OtpService>();
+
 // Register Matching repository - NEW MATCHING SYSTEM
 builder.Services.AddScoped<IMatchingRepository, MatchingRepository>();
 
