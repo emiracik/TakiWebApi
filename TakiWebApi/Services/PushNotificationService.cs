@@ -107,6 +107,17 @@ public class PushNotificationService : IPushNotificationService
         var client = _httpClientFactory.CreateClient();
         var url = $"https://fcm.googleapis.com/v1/projects/{_projectId}/messages:send";
 
+        // iOS: sürücünün yeni talep bildirimi "zamana duyarlı" gelir (odak
+        // modunu deler) ve Kabul et / Reddet düğmeli NEW_REQUEST kategorisini
+        // taşır (uygulama bu kategoriyi PushService'te tanımlar).
+        var type = data != null && data.TryGetValue("type", out var typeValue) ? typeValue : "";
+        var aps = new Dictionary<string, object> { ["sound"] = "default" };
+        if (subjectType == "driver" && type == "new_request")
+        {
+            aps["category"] = "NEW_REQUEST";
+            aps["interruption-level"] = "time-sensitive";
+        }
+
         foreach (var token in tokens)
         {
             var payload = new
@@ -117,7 +128,11 @@ public class PushNotificationService : IPushNotificationService
                     notification = new { title, body },
                     data = data ?? new Dictionary<string, string>(),
                     android = new { priority = "high", notification = new { channel_id = "velox_ride_channel" } },
-                    apns = new { payload = new { aps = new { sound = "default" } } }
+                    apns = new
+                    {
+                        headers = new Dictionary<string, string> { ["apns-priority"] = "10" },
+                        payload = new { aps }
+                    }
                 }
             };
 

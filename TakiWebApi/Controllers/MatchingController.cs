@@ -119,6 +119,49 @@ public class MatchingController : ControllerBase
     #region Smart Matching and Auto-Matching
 
     /// <summary>
+    /// Sürücünün "yeni talep" bildirimi (yeni tasarım):
+    /// başlık "Sultanahmet → Nişantaşı", gövde "₺460 · Sana 1,2 km · 8,1 km".
+    /// </summary>
+    private static (string Title, string Body) NewRequestNotificationText(
+        CreateMatchingRequest request, MatchingResponse result)
+    {
+        static string Short(string address)
+        {
+            var first = (address ?? "").Split(',')[0].Trim();
+            return first.Length > 28 ? first[..27] + "…" : first;
+        }
+
+        var tr = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
+        var pickup = Short(request.PickupAddress);
+        var dropoff = Short(request.DropoffAddress);
+        var title = pickup.Length > 0 && dropoff.Length > 0 ? $"{pickup} → {dropoff}" : "Yeni yolculuk talebi";
+
+        // Yolculuk mesafesi: kuş uçuşu × 1,3 (uygulamadaki tahminle aynı).
+        double tripKm = 0;
+        if (request.PickupLatitude != 0 && request.DropoffLatitude != 0)
+        {
+            const double r = 6371.0;
+            double Rad(double d) => d * Math.PI / 180;
+            var dLat = Rad(request.DropoffLatitude - request.PickupLatitude);
+            var dLng = Rad(request.DropoffLongitude - request.PickupLongitude);
+            var a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2) +
+                    Math.Cos(Rad(request.PickupLatitude)) * Math.Cos(Rad(request.DropoffLatitude)) *
+                    Math.Sin(dLng / 2) * Math.Sin(dLng / 2);
+            tripKm = r * 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a)) * 1.3;
+        }
+
+        var parts = new List<string>();
+        if (result.EstimatedCost is decimal cost && cost > 0)
+            parts.Add("₺" + Math.Round(cost).ToString("N0", tr));
+        if (result.Distance is double toPickup && toPickup > 0)
+            parts.Add($"Sana {toPickup.ToString("0.0", tr)} km");
+        if (tripKm > 0)
+            parts.Add($"{tripKm.ToString("0.0", tr)} km");
+        var body = parts.Count > 0 ? string.Join(" · ", parts) : $"{request.PickupAddress} → {request.DropoffAddress}";
+        return (title, body);
+    }
+
+    /// <summary>
     /// Otomatik en iyi eşleştirmeyi yapar
     /// </summary>
     [HttpPost("find-best-match")]
@@ -166,8 +209,8 @@ public class MatchingController : ControllerBase
 
             if (matchingResult.DriverID is int bestDriverId)
             {
-                _push.Notify(bestDriverId, "driver", "Yeni yolculuk talebi",
-                    $"{request.PickupAddress} → {request.DropoffAddress}",
+                var (title, body) = NewRequestNotificationText(request, matchingResult);
+                _push.Notify(bestDriverId, "driver", title, body,
                     new Dictionary<string, string>
                     {
                         ["type"] = "new_request",
