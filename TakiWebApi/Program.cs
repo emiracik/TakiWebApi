@@ -139,6 +139,7 @@ builder.Services.AddSingleton<DriverDocumentStorage>();
 builder.Services.AddHostedService<DataRetentionService>();
 builder.Services.AddScoped<IScheduledRideRepository, ScheduledRideRepository>();
 builder.Services.AddHostedService<ScheduledRideReminderService>();
+builder.Services.AddHostedService<SmsDeliveryChecker>();
 
 // Register JWT service
 builder.Services.AddScoped<IJwtService, JwtService>();

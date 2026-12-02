@@ -4,12 +4,15 @@ using System.Text.Json;
 
 namespace TakiWebApi.Services;
 
-public record SmsResult(bool Success, string? Code, string? Message);
+public record SmsResult(bool Success, string? Code, string? Message, string? JobId = null);
 
 public interface ISmsSender
 {
     /// <summary>Telefon "+90..." ya da "05..." biçiminde olabilir.</summary>
     Task<SmsResult> SendAsync(string phoneNumber, string message);
+
+    /// <summary>NetGSM teslim raporu: "HTTP-durum ham-gövde"; ağ hatasında null.</summary>
+    Task<string?> GetReportAsync(string jobId, DateTime sentUtc);
 }
 
 /// <summary>
@@ -66,11 +69,15 @@ public class NetGsmSmsSender : ISmsSender
         {
             using var response = await _http.SendAsync(request);
             var body = await response.Content.ReadAsStringAsync();
-            string? code = null;
+            string? code = null, jobId = null;
             try
             {
                 using var doc = JsonDocument.Parse(body);
-                if (doc.RootElement.TryGetProperty("code", out var c)) code = c.GetString();
+                foreach (var p in doc.RootElement.EnumerateObject())
+                {
+                    if (p.NameEquals("code")) code = p.Value.ToString();
+                    else if (p.Name.Equals("jobid", StringComparison.OrdinalIgnoreCase)) jobId = p.Value.ToString();
+                }
             }
             catch (JsonException)
             {
@@ -81,12 +88,46 @@ public class NetGsmSmsSender : ISmsSender
             var success = response.IsSuccessStatusCode && code != null && error == null;
             if (!success)
                 _logger.LogWarning("NetGSM gönderim hatası {Status} kod {Code}: {Body}", (int)response.StatusCode, code, body);
-            return new SmsResult(success, code, success ? "OK" : error ?? body);
+            return new SmsResult(success, code, success ? "OK" : error ?? body, jobId);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "NetGSM'e ulaşılamadı");
             return new SmsResult(false, null, ex.Message);
+        }
+    }
+
+    public async Task<string?> GetReportAsync(string jobId, DateTime sentUtc)
+    {
+        var userCode = _configuration["NetGsm:UserCode"];
+        var password = _configuration["NetGsm:Password"];
+        if (string.IsNullOrEmpty(userCode) || string.IsNullOrEmpty(password)) return null;
+
+        // NetGSM tarihleri Türkiye saatiyle ister; iş numarası da verilir.
+        var tr = TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "Turkey Standard Time" : "Europe/Istanbul");
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(sentUtc, DateTimeKind.Utc), tr);
+        var payload = new
+        {
+            bulkIds = new[] { jobId },
+            startdate = local.AddMinutes(-5).ToString("dd.MM.yyyy HH:mm:ss"),
+            stopdate = local.AddMinutes(60).ToString("dd.MM.yyyy HH:mm:ss"),
+        };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "sms/rest/v2/report")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Basic",
+            Convert.ToBase64String(Encoding.UTF8.GetBytes($"{userCode}:{password}")));
+        try
+        {
+            using var response = await _http.SendAsync(request);
+            return $"{(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "NetGSM raporu alınamadı");
+            return null;
         }
     }
 

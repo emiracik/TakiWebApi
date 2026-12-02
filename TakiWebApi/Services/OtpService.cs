@@ -102,6 +102,8 @@ public class OtpService : IOtpService
             log.Parameters.Add("@Body", SqlDbType.NVarChar, 1000).Value = message.Replace(code, "******");
             log.Parameters.Add("@Ok", SqlDbType.Bit).Value = result.Success;
             var response = ((result.Code ?? "") + " " + (result.Message ?? "")).Trim();
+            // İş numarası: SmsDeliveryChecker bununla NetGSM'den teslim raporunu alır.
+            if (!string.IsNullOrEmpty(result.JobId)) response += " job:" + result.JobId;
             log.Parameters.Add("@Response", SqlDbType.NVarChar, 1000).Value =
                 response.Length > 1000 ? response[..1000] : response;
             log.Parameters.Add("@OtpId", SqlDbType.Int).Value = otpId;
