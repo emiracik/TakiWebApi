@@ -35,11 +35,12 @@ public class DriverScheduledRidesController : ControllerBase
     private readonly ITripRepository _trips;
     private readonly IPushNotificationService _push;
     private readonly ScheduledRideRules _rules;
+    private readonly IRealtimeNotifier _realtime;
     private readonly ILogger<DriverScheduledRidesController> _logger;
 
     public DriverScheduledRidesController(IScheduledRideRepository rides, IDriverScheduleRepository schedule,
         IDriverRepository drivers, IMatchingRepository matching, ITripRepository trips, IPushNotificationService push,
-        IConfiguration configuration, ILogger<DriverScheduledRidesController> logger)
+        IConfiguration configuration, IRealtimeNotifier realtime, ILogger<DriverScheduledRidesController> logger)
     {
         _rides = rides;
         _schedule = schedule;
@@ -48,6 +49,7 @@ public class DriverScheduledRidesController : ControllerBase
         _trips = trips;
         _push = push;
         _rules = ScheduledRideRules.From(configuration);
+        _realtime = realtime;
         _logger = logger;
     }
 
@@ -289,6 +291,9 @@ public class DriverScheduledRidesController : ControllerBase
             string.Join(" · ", new[] { ride.AssignedDriverName, ride.AssignedVehiclePlate }
                 .Where(s => !string.IsNullOrWhiteSpace(s))),
             new Dictionary<string, string> { ["type"] = "request_accepted", ["requestId"] = request.MatchingRequestID.ToString() });
+        // Yolcu uygulaması o an açıksa yolculuk ekranına hemen geçsin.
+        _realtime.Send(ride.UserID, "user", "scheduled_started",
+            new Dictionary<string, string> { ["tripId"] = trip.TripID.ToString() });
         _logger.LogInformation("Planlı yolculuk {Id} başladı: talep {Req}, yolculuk {Trip}", id, request.MatchingRequestID, trip.TripID);
         return Ok(new { tripId = trip.TripID, matchingRequestId = request.MatchingRequestID });
     }
