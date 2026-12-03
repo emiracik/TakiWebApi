@@ -138,6 +138,7 @@ builder.Services.AddSingleton<IRouteService, RouteService>();
 builder.Services.AddSingleton<DriverDocumentStorage>();
 builder.Services.AddHostedService<DataRetentionService>();
 builder.Services.AddScoped<IScheduledRideRepository, ScheduledRideRepository>();
+builder.Services.AddScoped<IDriverScheduleRepository, DriverScheduleRepository>();
 builder.Services.AddHostedService<ScheduledRideReminderService>();
 builder.Services.AddHostedService<SmsDeliveryChecker>();
 

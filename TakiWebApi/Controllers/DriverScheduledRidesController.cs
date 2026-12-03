@@ -1,0 +1,352 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using TakiWebApi.Data;
+using TakiWebApi.Models;
+using TakiWebApi.Security;
+using TakiWebApi.Services;
+
+namespace TakiWebApi.Controllers;
+
+/// <summary>
+/// Şoförün planlı yolculukları önceden üstlenmesi (Migrations/009).
+///   GET    api/driver/scheduled/rules              kurallar + şoförün durumu (ceza, engel)
+///   GET    api/driver/scheduled/areas              şoförün bölgeleri
+///   POST   api/driver/scheduled/areas              {label, latitude, longitude, radiusKm}
+///   DELETE api/driver/scheduled/areas/{id}
+///   GET    api/driver/scheduled/open?lat=&amp;lng=     bölgelerindeki açık planlar
+///   GET    api/driver/scheduled/mine               üstlendiklerim
+///   POST   api/driver/scheduled/{id}/claim         üstlen
+///   POST   api/driver/scheduled/{id}/release       bırak (süre yakınsa ceza)
+///   POST   api/driver/scheduled/{id}/start         yola çık -> normal yolculuk (tripId döner)
+///   GET    api/driver/scheduled/penalties
+/// Gelmeme cezası arka planda <see cref="ScheduledRideReminderService"/> tarafından işlenir.
+/// </summary>
+[ApiController]
+[Route("api/driver/scheduled")]
+[Authorize]
+public class DriverScheduledRidesController : ControllerBase
+{
+    private const int MaxAreas = 5;
+
+    private readonly IScheduledRideRepository _rides;
+    private readonly IDriverScheduleRepository _schedule;
+    private readonly IDriverRepository _drivers;
+    private readonly IMatchingRepository _matching;
+    private readonly ITripRepository _trips;
+    private readonly IPushNotificationService _push;
+    private readonly ScheduledRideRules _rules;
+    private readonly ILogger<DriverScheduledRidesController> _logger;
+
+    public DriverScheduledRidesController(IScheduledRideRepository rides, IDriverScheduleRepository schedule,
+        IDriverRepository drivers, IMatchingRepository matching, ITripRepository trips, IPushNotificationService push,
+        IConfiguration configuration, ILogger<DriverScheduledRidesController> logger)
+    {
+        _rides = rides;
+        _schedule = schedule;
+        _drivers = drivers;
+        _matching = matching;
+        _trips = trips;
+        _push = push;
+        _rules = ScheduledRideRules.From(configuration);
+        _logger = logger;
+    }
+
+    private int? DriverId => User.IsAnyDriver() ? User.CallerId() : null;
+
+    public record AreaRequest(string Label, double Latitude, double Longitude, decimal RadiusKm);
+
+    [HttpGet("rules")]
+    public async Task<IActionResult> Rules()
+    {
+        if (DriverId is not int driverId) return Forbid();
+        var bannedUntil = await BannedUntilAsync(driverId);
+        var pending = (await _schedule.GetPenaltiesAsync(driverId)).Where(p => p.Status == "Pending").Sum(p => p.Amount);
+        return Ok(new
+        {
+            _rules.FreeReleaseHours,
+            _rules.LateReleasePenalty,
+            _rules.NoShowPenalty,
+            _rules.StartWindowMinutesBefore,
+            _rules.StartDeadlineMinutesBefore,
+            _rules.MaxActiveClaims,
+            _rules.NoShowBanThreshold,
+            _rules.NoShowBanDays,
+            bannedUntil,
+            pendingPenaltyTotal = pending,
+        });
+    }
+
+    [HttpGet("areas")]
+    public async Task<IActionResult> Areas()
+    {
+        if (DriverId is not int driverId) return Forbid();
+        return Ok(await _schedule.GetAreasAsync(driverId));
+    }
+
+    [HttpPost("areas")]
+    public async Task<IActionResult> AddArea([FromBody] AreaRequest body)
+    {
+        if (DriverId is not int driverId) return Forbid();
+        var label = (body.Label ?? "").Trim();
+        if (label.Length is 0 or > 100) return BadRequest("Bölge adı 1-100 karakter olmalı.");
+        if (body.Latitude is < -90 or > 90 || body.Longitude is < -180 or > 180) return BadRequest("Geçersiz konum.");
+        if (body.RadiusKm is < 1 or > 30) return BadRequest("Yarıçap 1-30 km olmalı.");
+        if ((await _schedule.GetAreasAsync(driverId)).Count >= MaxAreas)
+            return BadRequest($"En fazla {MaxAreas} bölge seçebilirsin.");
+        var id = await _schedule.AddAreaAsync(driverId, label, body.Latitude, body.Longitude, body.RadiusKm);
+        return Ok(new { areaId = id });
+    }
+
+    [HttpDelete("areas/{areaId:int}")]
+    public async Task<IActionResult> DeleteArea(int areaId)
+    {
+        if (DriverId is not int driverId) return Forbid();
+        return await _schedule.DeleteAreaAsync(driverId, areaId) ? NoContent() : NotFound();
+    }
+
+    /// <summary>
+    /// Bölgelerindeki açık planlar. Bölge seçilmemişse verilen konumun 10 km çevresi.
+    /// Yolcunun adı/telefonu üstlenmeden önce gösterilmez.
+    /// </summary>
+    [HttpGet("open")]
+    public async Task<IActionResult> Open([FromQuery] double? lat, [FromQuery] double? lng)
+    {
+        if (DriverId is not int driverId) return Forbid();
+        var areas = await _schedule.GetAreasAsync(driverId);
+        if (areas.Count == 0 && lat.HasValue && lng.HasValue)
+            areas = [new DriverScheduleArea(0, "", lat.Value, lng.Value, 10)];
+        if (areas.Count == 0) return Ok(Array.Empty<object>());
+
+        var open = await _rides.GetOpenAsync(_rules.ClaimMinLead, TimeSpan.FromDays(7));
+        var result = open
+            .Select(r => new
+            {
+                Ride = r,
+                Area = areas
+                    .Select(a => (a, km: Geo.Km(a.Latitude, a.Longitude, r.PickupLatitude, r.PickupLongitude)))
+                    .Where(x => x.km <= (double)x.a.RadiusKm)
+                    .OrderBy(x => x.km)
+                    .Select(x => ((string Label, double Km)?)(x.a.Label, x.km))
+                    .FirstOrDefault()
+            })
+            .Where(x => x.Area != null)
+            .Take(100)
+            .Select(x => new
+            {
+                x.Ride.ScheduledRideID,
+                x.Ride.ScheduledTime,
+                x.Ride.PickupAddress,
+                x.Ride.PickupLatitude,
+                x.Ride.PickupLongitude,
+                x.Ride.DropoffAddress,
+                x.Ride.DropoffLatitude,
+                x.Ride.DropoffLongitude,
+                x.Ride.VehicleType,
+                x.Ride.PaymentMethod,
+                x.Ride.EstimatedCost,
+                areaLabel = x.Area!.Value.Label,
+                distanceToAreaKm = Math.Round(x.Area.Value.Km, 1),
+            });
+        return Ok(result);
+    }
+
+    [HttpGet("mine")]
+    public async Task<IActionResult> Mine()
+    {
+        if (DriverId is not int driverId) return Forbid();
+        return Ok(await _rides.GetByDriverAsync(driverId));
+    }
+
+    [HttpPost("{id:int}/claim")]
+    public async Task<IActionResult> Claim(int id)
+    {
+        if (DriverId is not int driverId) return Forbid();
+        var (approval, _) = await _drivers.GetApprovalAsync(driverId);
+        if (approval != "Approved") return StatusCode(403, new { message = "Hesabın onaylanınca planlı yolculuk alabilirsin." });
+
+        var bannedUntil = await BannedUntilAsync(driverId);
+        if (bannedUntil != null)
+            return StatusCode(403, new
+            {
+                code = "scheduled_banned",
+                bannedUntil,
+                message = "Üstlendiğin yolculuklara gitmediğin için planlı yolculuk alman geçici olarak kapalı."
+            });
+
+        var ride = await _rides.GetByIdAsync(id);
+        if (ride == null) return NotFound();
+        if (ride.Status != "Scheduled" || ride.AssignedDriverID != null)
+            return Conflict(new { message = "Bu yolculuk başka bir şoför tarafından alındı." });
+
+        var mine = (await _rides.GetByDriverAsync(driverId)).Where(r => r.Status == "Assigned").ToList();
+        if (mine.Count >= _rules.MaxActiveClaims)
+            return BadRequest(new { message = $"Aynı anda en fazla {_rules.MaxActiveClaims} planlı yolculuk üstlenebilirsin." });
+        if (mine.Any(r => Math.Abs((r.ScheduledTime - ride.ScheduledTime).TotalMinutes) < _rules.MinGapMinutes))
+            return BadRequest(new { message = $"Bu saate yakın ({_rules.MinGapMinutes} dk) başka bir planlı yolculuğun var." });
+
+        if (!await _rides.ClaimAsync(id, driverId, _rules.ClaimMinLead))
+            return Conflict(new { message = "Bu yolculuk artık alınamıyor." });
+
+        var claimed = await _rides.GetByIdAsync(id);
+        _push.Notify(ride.UserID, "user", "Planlı yolculuğuna şoför atandı",
+            string.Join(" · ", new[] { claimed?.AssignedDriverName, claimed?.AssignedVehiclePlate }
+                .Where(s => !string.IsNullOrWhiteSpace(s))),
+            new Dictionary<string, string> { ["type"] = "scheduled_assigned", ["scheduledRideId"] = id.ToString() });
+        return Ok(claimed);
+    }
+
+    [HttpPost("{id:int}/release")]
+    public async Task<IActionResult> Release(int id)
+    {
+        if (DriverId is not int driverId) return Forbid();
+        var ride = await _rides.GetByIdAsync(id);
+        if (ride == null || ride.AssignedDriverID != driverId || ride.Status != "Assigned") return NotFound();
+
+        var late = ride.ScheduledTime - DateTime.UtcNow < TimeSpan.FromHours(_rules.FreeReleaseHours);
+        if (!await _rides.ReleaseAsync(id, driverId)) return Conflict();
+        if (late)
+        {
+            await _schedule.AddPenaltyAsync(driverId, id, "LateRelease", _rules.LateReleasePenalty,
+                $"Yolculuğa {_rules.FreeReleaseHours} saatten az kala bırakıldı.");
+        }
+        _push.Notify(ride.UserID, "user", "Planlı yolculuğunun şoförü değişti",
+            "Yolculuğun için yeni şoför aranıyor; bulunamazsa saatinden önce sana hatırlatacağız.",
+            new Dictionary<string, string> { ["type"] = "scheduled_released", ["scheduledRideId"] = id.ToString() });
+        return Ok(new { penalty = late ? _rules.LateReleasePenalty : 0m });
+    }
+
+    /// <summary>
+    /// "Yola çık": planı normal yolculuğa çevirir (kabul edilmiş MatchingRequest + Trip).
+    /// Bundan sonra iki uygulama da mevcut yolculuk akışını kullanır.
+    /// </summary>
+    [HttpPost("{id:int}/start")]
+    public async Task<IActionResult> Start(int id)
+    {
+        if (DriverId is not int driverId) return Forbid();
+        var ride = await _rides.GetByIdAsync(id);
+        if (ride == null || ride.AssignedDriverID != driverId || ride.Status != "Assigned") return NotFound();
+
+        var until = ride.ScheduledTime - DateTime.UtcNow;
+        if (until > TimeSpan.FromMinutes(_rules.StartWindowMinutesBefore))
+            return BadRequest(new { message = $"Yolculuğa {_rules.StartWindowMinutesBefore} dakika kala yola çıkabilirsin." });
+        if (await _trips.GetActiveTripByDriverIdAsync(driverId) != null)
+            return BadRequest(new { message = "Önce devam eden yolculuğunu bitir." });
+
+        var route = await _matching.EstimateRouteAsync(new CreateMatchingRequest
+        {
+            PassengerID = ride.UserID,
+            PickupAddress = ride.PickupAddress,
+            DropoffAddress = ride.DropoffAddress,
+            PickupLatitude = ride.PickupLatitude,
+            PickupLongitude = ride.PickupLongitude,
+            DropoffLatitude = ride.DropoffLatitude,
+            DropoffLongitude = ride.DropoffLongitude,
+            VehicleType = ride.VehicleType,
+        });
+        var cost = ride.EstimatedCost
+                   ?? await _matching.CalculateEstimatedCostAsync(route.DistanceKm, route.DurationMinutes, ride.VehicleType);
+
+        var request = await _matching.CreateMatchingRequestAsync(new MatchingRequest
+        {
+            PassengerID = ride.UserID,
+            PickupAddress = ride.PickupAddress,
+            DropoffAddress = ride.DropoffAddress,
+            PickupLatitude = ride.PickupLatitude,
+            PickupLongitude = ride.PickupLongitude,
+            DropoffLatitude = ride.DropoffLatitude,
+            DropoffLongitude = ride.DropoffLongitude,
+            EstimatedCost = cost,
+            EstimatedDistance = route.DistanceKm,
+            EstimatedDuration = route.DurationMinutes,
+            Notes = $"Planlı yolculuk #{ride.ScheduledRideID}",
+            Status = MatchingStatus.Pending,
+            ExpiryTime = DateTime.UtcNow.AddMinutes(15),
+        });
+        var accepted = await _matching.AcceptMatchingRequestAsync(driverId, request.MatchingRequestID);
+        if (accepted.Status != MatchingStatus.Accepted)
+            return StatusCode(500, new { message = "Yolculuk başlatılamadı." });
+
+        await _rides.MarkStartedAsync(id, driverId, request.MatchingRequestID);
+        await _matching.SetDriverAvailabilityAsync(driverId, false);
+        var trip = await _trips.CreateTripAsync(new Trip
+        {
+            PassengerID = ride.UserID,
+            DriverID = driverId,
+            StartAddress = ride.PickupAddress,
+            EndAddress = ride.DropoffAddress,
+            StartLatitude = ride.PickupLatitude,
+            StartLongitude = ride.PickupLongitude,
+            EndLatitude = ride.DropoffLatitude,
+            EndLongitude = ride.DropoffLongitude,
+            StartTime = DateTime.UtcNow,
+            Cost = cost,
+            Distance = route.DistanceKm,
+            PaymentMethod = ride.PaymentMethod,
+            Status = RideStatus.inProgress,
+        });
+
+        _push.Notify(ride.UserID, "user", "Şoförün yola çıktı",
+            string.Join(" · ", new[] { ride.AssignedDriverName, ride.AssignedVehiclePlate }
+                .Where(s => !string.IsNullOrWhiteSpace(s))),
+            new Dictionary<string, string> { ["type"] = "request_accepted", ["requestId"] = request.MatchingRequestID.ToString() });
+        _logger.LogInformation("Planlı yolculuk {Id} başladı: talep {Req}, yolculuk {Trip}", id, request.MatchingRequestID, trip.TripID);
+        return Ok(new { tripId = trip.TripID, matchingRequestId = request.MatchingRequestID });
+    }
+
+    [HttpGet("penalties")]
+    public async Task<IActionResult> Penalties()
+    {
+        if (DriverId is not int driverId) return Forbid();
+        return Ok(await _schedule.GetPenaltiesAsync(driverId));
+    }
+
+    private async Task<DateTime?> BannedUntilAsync(int driverId)
+    {
+        var noShows = await _schedule.GetRecentNoShowsAsync(driverId, 30);
+        if (noShows.Count < _rules.NoShowBanThreshold) return null;
+        var until = noShows[0].AddDays(_rules.NoShowBanDays);
+        return until > DateTime.UtcNow ? until : null;
+    }
+}
+
+/// <summary>Planlı yolculuk kuralları; appsettings "ScheduledRides" bölümünden ayarlanır.</summary>
+public record ScheduledRideRules(
+    double FreeReleaseHours,
+    decimal LateReleasePenalty,
+    decimal NoShowPenalty,
+    int StartWindowMinutesBefore,
+    int StartDeadlineMinutesBefore,
+    int ClaimMinLeadMinutes,
+    int MaxActiveClaims,
+    int MinGapMinutes,
+    int NoShowBanThreshold,
+    int NoShowBanDays)
+{
+    public TimeSpan ClaimMinLead => TimeSpan.FromMinutes(ClaimMinLeadMinutes);
+
+    public static ScheduledRideRules From(IConfiguration c) => new(
+        c.GetValue("ScheduledRides:FreeReleaseHours", 2.0),
+        c.GetValue("ScheduledRides:LateReleasePenalty", 100m),
+        c.GetValue("ScheduledRides:NoShowPenalty", 300m),
+        c.GetValue("ScheduledRides:StartWindowMinutesBefore", 60),
+        c.GetValue("ScheduledRides:StartDeadlineMinutesBefore", 10),
+        c.GetValue("ScheduledRides:ClaimMinLeadMinutes", 45),
+        c.GetValue("ScheduledRides:MaxActiveClaims", 5),
+        c.GetValue("ScheduledRides:MinGapMinutes", 60),
+        c.GetValue("ScheduledRides:NoShowBanThreshold", 2),
+        c.GetValue("ScheduledRides:NoShowBanDays", 7));
+}
+
+internal static class Geo
+{
+    public static double Km(double lat1, double lng1, double lat2, double lng2)
+    {
+        const double r = 6371;
+        double rad(double d) => d * Math.PI / 180;
+        var dLat = rad(lat2 - lat1);
+        var dLng = rad(lng2 - lng1);
+        var a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2) +
+                Math.Cos(rad(lat1)) * Math.Cos(rad(lat2)) * Math.Sin(dLng / 2) * Math.Sin(dLng / 2);
+        return 2 * r * Math.Asin(Math.Sqrt(a));
+    }
+}

@@ -30,6 +30,16 @@ public class ScheduledRide
 
     public decimal? EstimatedCost { get; set; }
 
-    public string Status { get; set; } = "Scheduled"; // Scheduled | Reminded | Cancelled
+    /// <summary>Scheduled | Assigned | Started | Reminded | Cancelled (Migrations/009).</summary>
+    public string Status { get; set; } = "Scheduled";
     public DateTime CreatedDate { get; set; }
+
+    // Şoför önceden üstlendiyse (Migrations/009). İstemciden gelen değerler yok sayılır.
+    public int? AssignedDriverID { get; set; }
+    public DateTime? AssignedAt { get; set; }
+    public DateTime? StartedAt { get; set; }
+    public int? MatchingRequestID { get; set; }
+    public string? AssignedDriverName { get; set; }
+    public string? AssignedVehiclePlate { get; set; }
+    public string? AssignedVehicleModel { get; set; }
 }

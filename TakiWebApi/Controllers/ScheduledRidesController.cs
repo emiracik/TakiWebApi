@@ -20,10 +20,12 @@ public class ScheduledRidesController : ControllerBase
     private static readonly TimeSpan MaxLead = TimeSpan.FromDays(7);
 
     private readonly IScheduledRideRepository _repo;
+    private readonly Services.IPushNotificationService _push;
 
-    public ScheduledRidesController(IScheduledRideRepository repo)
+    public ScheduledRidesController(IScheduledRideRepository repo, Services.IPushNotificationService push)
     {
         _repo = repo;
+        _push = push;
     }
 
     [HttpGet("user/{userId}")]
@@ -62,7 +64,14 @@ public class ScheduledRidesController : ControllerBase
         var ride = await _repo.GetByIdAsync(id);
         if (ride == null) return NotFound();
         if (!User.IsPassenger(ride.UserID) && !User.IsAdmin()) return Forbid();
-        await _repo.CancelAsync(id);
+        if (ride.Status == "Started") return BadRequest("Yolculuk başladı; iptal için yolculuk ekranını kullan.");
+        if (await _repo.CancelAsync(id) && ride.Status == "Assigned" && ride.AssignedDriverID is int driverId)
+        {
+            // Şoför önceden üstlenmişti: haber ver (şoföre ceza yok).
+            _push.Notify(driverId, "driver", "Planlı yolculuk iptal edildi",
+                $"{ride.PickupAddress} → {ride.DropoffAddress} yolculuğunu yolcu iptal etti.",
+                new Dictionary<string, string> { ["type"] = "scheduled_cancelled", ["scheduledRideId"] = id.ToString() });
+        }
         return NoContent();
     }
 }
