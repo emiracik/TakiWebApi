@@ -14,7 +14,11 @@ public interface IDriverScheduleRepository
     Task<int> AddAreaAsync(int driverId, string label, double lat, double lng, decimal radiusKm);
     Task<bool> DeleteAreaAsync(int driverId, int areaId);
 
-    Task AddPenaltyAsync(int driverId, int? scheduledRideId, string type, decimal amount, string? note);
+    Task<int> AddPenaltyAsync(int driverId, int? scheduledRideId, string type, decimal amount, string? note, int? passengerUserId = null);
+    Task SetPenaltyCouponAsync(int penaltyId, int promotionId);
+
+    /// <summary>Ödenmemiş (Pending) cezaların adedi ve toplamı.</summary>
+    Task<(int Count, decimal Total)> GetUnpaidAsync(int driverId);
     Task<List<DriverPenalty>> GetPenaltiesAsync(int driverId, int top = 50);
 
     /// <summary>Son <paramref name="days"/> günde affedilmemiş "gelmedi" cezaları (en yenisi önce).</summary>
@@ -70,14 +74,34 @@ public class DriverScheduleRepository : IDriverScheduleRepository
         return await cmd.ExecuteNonQueryAsync() > 0;
     }
 
-    public async Task AddPenaltyAsync(int driverId, int? scheduledRideId, string type, decimal amount, string? note)
+    public async Task<int> AddPenaltyAsync(int driverId, int? scheduledRideId, string type, decimal amount, string? note, int? passengerUserId = null)
     {
         using var c = new SqlConnection(_connectionString);
         await c.OpenAsync();
-        using var cmd = Command(c, @"INSERT INTO DriverPenalties (DriverID, ScheduledRideID, PenaltyType, Amount, Note)
-                                     VALUES (@D, @S, @T, @A, @N)",
-            ("@D", driverId), ("@S", scheduledRideId), ("@T", type), ("@A", amount), ("@N", note));
+        using var cmd = Command(c, @"INSERT INTO DriverPenalties (DriverID, ScheduledRideID, PenaltyType, Amount, Note, PassengerUserID)
+                                     VALUES (@D, @S, @T, @A, @N, @P); SELECT CAST(SCOPE_IDENTITY() AS int);",
+            ("@D", driverId), ("@S", scheduledRideId), ("@T", type), ("@A", amount), ("@N", note), ("@P", passengerUserId));
+        return (int)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    public async Task SetPenaltyCouponAsync(int penaltyId, int promotionId)
+    {
+        using var c = new SqlConnection(_connectionString);
+        await c.OpenAsync();
+        using var cmd = Command(c, "UPDATE DriverPenalties SET CouponPromotionID = @C WHERE PenaltyID = @P",
+            ("@C", promotionId), ("@P", penaltyId));
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<(int Count, decimal Total)> GetUnpaidAsync(int driverId)
+    {
+        using var c = new SqlConnection(_connectionString);
+        await c.OpenAsync();
+        using var cmd = Command(c, @"SELECT COUNT(*), ISNULL(SUM(Amount), 0) FROM DriverPenalties
+                                     WHERE DriverID = @D AND Status = 'Pending'", ("@D", driverId));
+        using var r = await cmd.ExecuteReaderAsync();
+        await r.ReadAsync();
+        return (r.GetInt32(0), r.GetDecimal(1));
     }
 
     public async Task<List<DriverPenalty>> GetPenaltiesAsync(int driverId, int top = 50)

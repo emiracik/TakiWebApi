@@ -7,7 +7,7 @@ namespace TakiWebApi.Data;
 public interface IPromotionRepository
 {
     /// <summary>Şu an geçerli, kodu olan kampanyalar.</summary>
-    Task<IEnumerable<Promotion>> GetActiveAsync();
+    Task<IEnumerable<Promotion>> GetActiveAsync(int? userId = null);
 
     /// <summary>Kod geçerliyse kampanyayı döner (tarih, aktiflik, kullanım limiti).</summary>
     Task<Promotion?> GetValidByCodeAsync(string code);
@@ -16,6 +16,9 @@ public interface IPromotionRepository
 
     /// <summary>Kullanımı kaydeder ve sayacı artırır; kullanıcı kodu daha önce kullandıysa false.</summary>
     Task<bool> RecordUsageAsync(int promotionId, int userId, int? matchingRequestId, decimal discount);
+
+    /// <summary>Tek kullanımlık, yalnızca <paramref name="userId"/> için geçerli sabit tutarlı kupon; (id, kod) döner.</summary>
+    Task<(int Id, string Code)> CreatePersonalCouponAsync(int userId, decimal amount, int validDays, string title, string? description);
 }
 
 public class PromotionRepository : IPromotionRepository
@@ -30,18 +33,19 @@ public class PromotionRepository : IPromotionRepository
 
     private const string Columns = @"PromotionID, Code, Title, CAST(Description AS nvarchar(max)) AS Description,
         DiscountType, DiscountValue, MinimumAmount, MaximumDiscount, StartDate, EndDate,
-        UsageLimit, UsedCount, IsActive";
+        UsageLimit, UsedCount, IsActive, TargetUserID";
 
     private const string ValidWhere = @"IsActive = 1 AND Code IS NOT NULL
         AND StartDate <= GETDATE() AND EndDate >= GETDATE()
         AND (UsageLimit IS NULL OR UsedCount < UsageLimit)";
 
-    public async Task<IEnumerable<Promotion>> GetActiveAsync()
+    public async Task<IEnumerable<Promotion>> GetActiveAsync(int? userId = null)
     {
         var list = new List<Promotion>();
         using var connection = new SqlConnection(_connectionString);
         using var command = new SqlCommand(
-            $"SELECT {Columns} FROM Promotions WHERE {ValidWhere} ORDER BY EndDate", connection);
+            $"SELECT {Columns} FROM Promotions WHERE {ValidWhere} AND (TargetUserID IS NULL OR TargetUserID = @U) ORDER BY EndDate", connection);
+        command.Parameters.AddWithValue("@U", (object?)userId ?? DBNull.Value);
         await connection.OpenAsync();
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) list.Add(Map(reader));
@@ -97,6 +101,36 @@ public class PromotionRepository : IPromotionRepository
         }
     }
 
+    public async Task<(int Id, string Code)> CreatePersonalCouponAsync(int userId, decimal amount, int validDays,
+        string title, string? description)
+    {
+        const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+        for (var attempt = 0; ; attempt++)
+        {
+            var code = "VLX" + new string(Enumerable.Range(0, 7)
+                .Select(_ => alphabet[System.Security.Cryptography.RandomNumberGenerator.GetInt32(alphabet.Length)]).ToArray());
+            using var command = new SqlCommand(@"
+                IF EXISTS (SELECT 1 FROM Promotions WHERE Code = @Code) SELECT CAST(NULL AS int)
+                ELSE BEGIN
+                    INSERT INTO Promotions (Title, Description, DiscountType, DiscountValue, StartDate, EndDate,
+                                            UsageLimit, UsedCount, IsActive, CreatedDate, IsDeleted, Code, TargetUserID)
+                    VALUES (@T, @Desc, 'FixedAmount', @A, GETDATE(), DATEADD(day, @Days, GETDATE()),
+                            1, 0, 1, GETDATE(), 0, @Code, @U);
+                    SELECT CAST(SCOPE_IDENTITY() AS int);
+                END", connection);
+            command.Parameters.AddWithValue("@T", title);
+            command.Parameters.AddWithValue("@Desc", (object?)description ?? DBNull.Value);
+            command.Parameters.AddWithValue("@A", amount);
+            command.Parameters.AddWithValue("@Days", validDays);
+            command.Parameters.AddWithValue("@Code", code);
+            command.Parameters.AddWithValue("@U", userId);
+            if (await command.ExecuteScalarAsync() is int id) return (id, code);
+            if (attempt >= 5) throw new InvalidOperationException("Kupon kodu üretilemedi.");
+        }
+    }
+
     private static Promotion Map(SqlDataReader r) => new()
     {
         PromotionID = r.GetInt32("PromotionID"),
@@ -112,5 +146,6 @@ public class PromotionRepository : IPromotionRepository
         UsageLimit = r.IsDBNull("UsageLimit") ? null : r.GetInt32("UsageLimit"),
         UsedCount = r.GetInt32("UsedCount"),
         IsActive = r.GetBoolean("IsActive"),
+        TargetUserID = r.IsDBNull("TargetUserID") ? null : r.GetInt32("TargetUserID"),
     };
 }

@@ -19,6 +19,7 @@ namespace TakiWebApi.Controllers;
 ///   POST   api/driver/scheduled/{id}/release       bırak (süre yakınsa ceza)
 ///   POST   api/driver/scheduled/{id}/start         yola çık -> normal yolculuk (tripId döner)
 ///   GET    api/driver/scheduled/penalties
+///   GET    api/driver/scheduled/penalty-status     ödenmemiş ceza özeti + engel durumu
 /// Gelmeme cezası arka planda <see cref="ScheduledRideReminderService"/> tarafından işlenir.
 /// </summary>
 [ApiController]
@@ -36,12 +37,15 @@ public class DriverScheduledRidesController : ControllerBase
     private readonly IPushNotificationService _push;
     private readonly ScheduledRideRules _rules;
     private readonly IRealtimeNotifier _realtime;
+    private readonly IDriverPenaltyService _penalties;
     private readonly ILogger<DriverScheduledRidesController> _logger;
 
     public DriverScheduledRidesController(IScheduledRideRepository rides, IDriverScheduleRepository schedule,
         IDriverRepository drivers, IMatchingRepository matching, ITripRepository trips, IPushNotificationService push,
-        IConfiguration configuration, IRealtimeNotifier realtime, ILogger<DriverScheduledRidesController> logger)
+        IConfiguration configuration, IRealtimeNotifier realtime, IDriverPenaltyService penalties,
+        ILogger<DriverScheduledRidesController> logger)
     {
+        _penalties = penalties;
         _rides = rides;
         _schedule = schedule;
         _drivers = drivers;
@@ -62,19 +66,23 @@ public class DriverScheduledRidesController : ControllerBase
     {
         if (DriverId is not int driverId) return Forbid();
         var bannedUntil = await BannedUntilAsync(driverId);
-        var pending = (await _schedule.GetPenaltiesAsync(driverId)).Where(p => p.Status == "Pending").Sum(p => p.Amount);
+        var penalty = await _penalties.GetStatusAsync(driverId);
+        var amount = await _penalties.AmountAsync();
         return Ok(new
         {
             _rules.FreeReleaseHours,
-            _rules.LateReleasePenalty,
-            _rules.NoShowPenalty,
+            lateReleasePenalty = amount,
+            noShowPenalty = amount,
             _rules.StartWindowMinutesBefore,
             _rules.StartDeadlineMinutesBefore,
             _rules.MaxActiveClaims,
+            noShowBanEnabled = await _penalties.NoShowBanEnabledAsync(),
             _rules.NoShowBanThreshold,
             _rules.NoShowBanDays,
             bannedUntil,
-            pendingPenaltyTotal = pending,
+            pendingPenaltyTotal = penalty.UnpaidTotal,
+            penaltyBlocked = penalty.Blocked,
+            penaltyMessage = penalty.Message,
         });
     }
 
@@ -175,6 +183,10 @@ public class DriverScheduledRidesController : ControllerBase
                 message = "Üstlendiğin yolculuklara gitmediğin için planlı yolculuk alman geçici olarak kapalı."
             });
 
+        var penaltyStatus = await _penalties.GetStatusAsync(driverId);
+        if (penaltyStatus.Blocked)
+            return StatusCode(403, new { code = "driver_penalty_unpaid", unpaidTotal = penaltyStatus.UnpaidTotal, message = penaltyStatus.Message });
+
         var ride = await _rides.GetByIdAsync(id);
         if (ride == null) return NotFound();
         if (ride.Status != "Scheduled" || ride.AssignedDriverID != null)
@@ -206,15 +218,14 @@ public class DriverScheduledRidesController : ControllerBase
 
         var late = ride.ScheduledTime - DateTime.UtcNow < TimeSpan.FromHours(_rules.FreeReleaseHours);
         if (!await _rides.ReleaseAsync(id, driverId)) return Conflict();
-        if (late)
-        {
-            await _schedule.AddPenaltyAsync(driverId, id, "LateRelease", _rules.LateReleasePenalty,
-                $"Yolculuğa {_rules.FreeReleaseHours} saatten az kala bırakıldı.");
-        }
+        var penalty = late
+            ? await _penalties.IssueAsync(driverId, id, ride.UserID, "LateRelease",
+                $"Yolculuğa {_rules.FreeReleaseHours} saatten az kala bırakıldı.")
+            : 0m;
         _push.Notify(ride.UserID, "user", "Planlı yolculuğunun şoförü değişti",
             "Yolculuğun için yeni şoför aranıyor; bulunamazsa saatinden önce sana hatırlatacağız.",
             new Dictionary<string, string> { ["type"] = "scheduled_released", ["scheduledRideId"] = id.ToString() });
-        return Ok(new { penalty = late ? _rules.LateReleasePenalty : 0m });
+        return Ok(new { penalty });
     }
 
     /// <summary>
@@ -298,6 +309,14 @@ public class DriverScheduledRidesController : ControllerBase
         return Ok(new { tripId = trip.TripID, matchingRequestId = request.MatchingRequestID });
     }
 
+    /// <summary>Ödenmemiş ceza özeti; şoför ana ekranı uyarıyı buradan gösterir.</summary>
+    [HttpGet("penalty-status")]
+    public async Task<IActionResult> PenaltyStatus()
+    {
+        if (DriverId is not int driverId) return Forbid();
+        return Ok(await _penalties.GetStatusAsync(driverId));
+    }
+
     [HttpGet("penalties")]
     public async Task<IActionResult> Penalties()
     {
@@ -307,6 +326,7 @@ public class DriverScheduledRidesController : ControllerBase
 
     private async Task<DateTime?> BannedUntilAsync(int driverId)
     {
+        if (!await _penalties.NoShowBanEnabledAsync()) return null;
         var noShows = await _schedule.GetRecentNoShowsAsync(driverId, 30);
         if (noShows.Count < _rules.NoShowBanThreshold) return null;
         var until = noShows[0].AddDays(_rules.NoShowBanDays);
@@ -317,8 +337,6 @@ public class DriverScheduledRidesController : ControllerBase
 /// <summary>Planlı yolculuk kuralları; appsettings "ScheduledRides" bölümünden ayarlanır.</summary>
 public record ScheduledRideRules(
     double FreeReleaseHours,
-    decimal LateReleasePenalty,
-    decimal NoShowPenalty,
     int StartWindowMinutesBefore,
     int StartDeadlineMinutesBefore,
     int ClaimMinLeadMinutes,
@@ -331,8 +349,6 @@ public record ScheduledRideRules(
 
     public static ScheduledRideRules From(IConfiguration c) => new(
         c.GetValue("ScheduledRides:FreeReleaseHours", 2.0),
-        c.GetValue("ScheduledRides:LateReleasePenalty", 100m),
-        c.GetValue("ScheduledRides:NoShowPenalty", 300m),
         c.GetValue("ScheduledRides:StartWindowMinutesBefore", 60),
         c.GetValue("ScheduledRides:StartDeadlineMinutesBefore", 10),
         c.GetValue("ScheduledRides:ClaimMinLeadMinutes", 45),

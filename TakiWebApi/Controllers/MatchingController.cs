@@ -21,12 +21,14 @@ public class MatchingController : ControllerBase
     private readonly IConfiguration _config;
     private readonly IDriverRepository _drivers;
     private readonly IRealtimeNotifier _realtime;
+    private readonly IDriverPenaltyService _penalties;
 
     public MatchingController(IMatchingRepository matchingRepository, ITripRepository tripRepository, ILogger<MatchingController> logger,
         IPushNotificationService push, IPromotionRepository promotions, IConfiguration config, IDriverRepository drivers,
-        IRealtimeNotifier realtime)
+        IRealtimeNotifier realtime, IDriverPenaltyService penalties)
     {
         _realtime = realtime;
+        _penalties = penalties;
         _drivers = drivers;
         _matchingRepository = matchingRepository;
         _tripRepository = tripRepository;
@@ -40,7 +42,14 @@ public class MatchingController : ControllerBase
     private async Task<ActionResult?> RequireApprovedDriverAsync(int driverId)
     {
         var (status, note) = await _drivers.GetApprovalAsync(driverId);
-        if (status == "Approved") return null;
+        if (status == "Approved")
+        {
+            // Ödenmemiş ceza: panelde "ödenene kadar çalışamaz" açıksa (Migrations/010).
+            var penalty = await _penalties.GetStatusAsync(driverId);
+            return penalty.Blocked
+                ? StatusCode(403, new { code = "driver_penalty_unpaid", unpaidTotal = penalty.UnpaidTotal, message = penalty.Message })
+                : null;
+        }
         return StatusCode(403, new
         {
             code = "driver_not_approved",
@@ -183,7 +192,7 @@ public class MatchingController : ControllerBase
             if (!string.IsNullOrWhiteSpace(request.PromoCode))
             {
                 var promo = await _promotions.GetValidByCodeAsync(request.PromoCode);
-                if (promo == null)
+                if (promo == null || (promo.TargetUserID is int target && target != request.PassengerID))
                 {
                     return BadRequest("Promosyon kodu geçersiz veya süresi dolmuş.");
                 }

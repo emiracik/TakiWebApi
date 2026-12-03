@@ -16,6 +16,8 @@ public class Promotion
     public int? UsageLimit { get; set; }
     public int UsedCount { get; set; }
     public bool IsActive { get; set; } = true;
+    /// <summary>Doluysa kod yalnızca bu yolcuya geçerlidir (ceza kuponu, Migrations/010).</summary>
+    public int? TargetUserID { get; set; }
 
     /// <summary>Verilen ücrete uygulanacak indirim (ücreti aşmaz).</summary>
     public decimal DiscountFor(decimal fare)

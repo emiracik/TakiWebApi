@@ -27,7 +27,7 @@ public class PromotionsController : ControllerBase
     [HttpGet("active")]
     public async Task<ActionResult<IEnumerable<PromotionCheckResponse>>> GetActive()
     {
-        var promos = await _repo.GetActiveAsync();
+        var promos = await _repo.GetActiveAsync(User.FindFirstValue("user_type") == "user" ? User.CallerId() : null);
         return Ok(promos.Select(p => ToResponse(p, null)));
     }
 
@@ -44,7 +44,7 @@ public class PromotionsController : ControllerBase
         }
 
         var promo = await _repo.GetValidByCodeAsync(request.Code);
-        if (promo == null)
+        if (promo == null || (promo.TargetUserID is int target && target != userId))
         {
             return NotFound("Kod geçersiz veya süresi dolmuş.");
         }

@@ -33,17 +33,17 @@ public class ScheduledRideReminderService : BackgroundService
     private async Task HandleDriverAssignmentsAsync(IServiceProvider services)
     {
         var repo = services.GetRequiredService<IScheduledRideRepository>();
-        var schedule = services.GetRequiredService<IDriverScheduleRepository>();
+        var penalties = services.GetRequiredService<IDriverPenaltyService>();
 
         foreach (var ride in await repo.GetDriverNoShowsAsync(TimeSpan.FromMinutes(_rules.StartDeadlineMinutesBefore)))
         {
             var driverId = ride.AssignedDriverID!.Value;
             if (!await repo.RevertNoShowAsync(ride.ScheduledRideID, driverId)) continue;
-            await schedule.AddPenaltyAsync(driverId, ride.ScheduledRideID, "DriverNoShow", _rules.NoShowPenalty,
+            var amount = await penalties.IssueAsync(driverId, ride.ScheduledRideID, ride.UserID, "DriverNoShow",
                 "Üstlenilen planlı yolculuk için zamanında yola çıkılmadı.");
             var local = TimeZoneInfo.ConvertTimeFromUtc(ride.ScheduledTime, TurkeyTime);
             _push.Notify(driverId, "driver", "Planlı yolculuğa çıkmadın",
-                $"{local:HH:mm} yolculuğu senden alındı ve {_rules.NoShowPenalty:0} ₺ ceza işlendi.",
+                $"{local:HH:mm} yolculuğu senden alındı ve {amount:0} ₺ ceza işlendi.",
                 new Dictionary<string, string> { ["type"] = "scheduled_no_show", ["scheduledRideId"] = ride.ScheduledRideID.ToString() });
             _push.Notify(ride.UserID, "user", "Şoförün yola çıkmadı",
                 $"{local:HH:mm} yolculuğun için hemen taksi çağırmak üzere dokun. Özür dileriz.",
