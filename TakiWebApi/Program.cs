@@ -144,6 +144,7 @@ builder.Services.AddHostedService<DataRetentionService>();
 builder.Services.AddScoped<IScheduledRideRepository, ScheduledRideRepository>();
 builder.Services.AddScoped<IDriverScheduleRepository, DriverScheduleRepository>();
 builder.Services.AddSingleton<ISystemSettings, SystemSettingsRepository>();
+builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
 builder.Services.AddScoped<IDriverPenaltyService, DriverPenaltyService>();
 builder.Services.AddHostedService<ScheduledRideReminderService>();
 builder.Services.AddHostedService<SmsDeliveryChecker>();

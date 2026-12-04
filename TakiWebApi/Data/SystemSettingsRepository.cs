@@ -13,6 +13,7 @@ public interface ISystemSettings
     Task<bool> GetBoolAsync(string key, bool fallback = false);
     Task<decimal> GetDecimalAsync(string key, decimal fallback);
     Task<int> GetIntAsync(string key, int fallback);
+    Task<IReadOnlyDictionary<string, string>> GetAllAsync();
 }
 
 public class SystemSettingsRepository : ISystemSettings
@@ -36,6 +37,12 @@ public class SystemSettingsRepository : ISystemSettings
     {
         if (DateTime.UtcNow - _loadedAt > CacheFor) await ReloadAsync();
         return _cache.TryGetValue(key, out var v) ? v : null;
+    }
+
+    public async Task<IReadOnlyDictionary<string, string>> GetAllAsync()
+    {
+        if (DateTime.UtcNow - _loadedAt > CacheFor) await ReloadAsync();
+        return _cache;
     }
 
     public async Task<bool> GetBoolAsync(string key, bool fallback = false)
