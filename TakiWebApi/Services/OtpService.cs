@@ -90,8 +90,9 @@ public class OtpService : IOtpService
             otpId = (int)(await insert.ExecuteScalarAsync())!;
         }
 
-        var message = $"Velox Taxi doğrulama kodun: {code}. Bu kodu kimseyle paylaşma.";
-        var result = await _sms.SendAsync(phone, message);
+        // NetGSM OTP kanalı Türkçe karakter kabul etmez; metin ASCII tutulur.
+        var message = $"Velox Taxi dogrulama kodun: {code}. Bu kodu kimseyle paylasma.";
+        var result = await _sms.SendAsync(phone, message, ip);
 
         using (var log = new SqlCommand(@"
             INSERT INTO SmsLogs (PhoneNumber, MessageBody, IsSuccess, SentAt, ProviderResponse, OTPID, CreatedDate, IsDeleted)

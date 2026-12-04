@@ -116,7 +116,11 @@ builder.Services.AddSingleton<IRealtimeNotifier, RealtimeNotifier>();
 builder.Services.AddSingleton<IPushNotificationService, PushNotificationService>();
 
 // SMS doğrulama (OTP) — NetGSM. Ayar: "NetGsm" bölümü (appsettings.Production.json).
-builder.Services.AddHttpClient<ISmsSender, NetGsmSmsSender>();
+// SMS: Velox SMS servisi (NetGSM OTP kanalı) tanımlıysa o, değilse NetGSM'e doğrudan.
+if (!string.IsNullOrWhiteSpace(builder.Configuration["SmsApi:ApiKey"]))
+    builder.Services.AddHttpClient<ISmsSender, VeloxSmsServiceSender>();
+else
+    builder.Services.AddHttpClient<ISmsSender, NetGsmSmsSender>();
 builder.Services.AddScoped<IOtpService, OtpService>();
 
 // Register Matching repository - NEW MATCHING SYSTEM

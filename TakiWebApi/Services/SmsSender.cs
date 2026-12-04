@@ -9,9 +9,10 @@ public record SmsResult(bool Success, string? Code, string? Message, string? Job
 public interface ISmsSender
 {
     /// <summary>Telefon "+90..." ya da "05..." biçiminde olabilir.</summary>
-    Task<SmsResult> SendAsync(string phoneNumber, string message);
+    /// <param name="clientIp">Uygulamayı kullanan kişinin IP'si (SMS servisinin kötüye kullanım sınırları için).</param>
+    Task<SmsResult> SendAsync(string phoneNumber, string message, string? clientIp = null);
 
-    /// <summary>NetGSM teslim raporu: "HTTP-durum ham-gövde"; ağ hatasında null.</summary>
+    /// <summary>Teslim raporu: "HTTP-durum ham-gövde"; ağ hatasında null.</summary>
     Task<string?> GetReportAsync(string jobId, DateTime sentUtc);
 }
 
@@ -20,6 +21,7 @@ public interface ISmsSender
 /// buraya taşınmış hali). Ayar (appsettings.Production.json, git'e girmez):
 ///   "NetGsm": { "UserCode": "...", "Password": "...", "MsgHeader": "..." }
 /// Ayar yoksa gönderim başarısız döner ve loglanır.
+/// "SmsApi:ApiKey" tanımlıysa bunun yerine <see cref="VeloxSmsServiceSender"/> kullanılır (Program.cs).
 /// </summary>
 public class NetGsmSmsSender : ISmsSender
 {
@@ -36,7 +38,7 @@ public class NetGsmSmsSender : ISmsSender
         _http.Timeout = TimeSpan.FromSeconds(15);
     }
 
-    public async Task<SmsResult> SendAsync(string phoneNumber, string message)
+    public async Task<SmsResult> SendAsync(string phoneNumber, string message, string? clientIp = null)
     {
         var userCode = _configuration["NetGsm:UserCode"];
         var password = _configuration["NetGsm:Password"];

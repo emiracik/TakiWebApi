@@ -89,9 +89,21 @@ public class SmsDeliveryChecker : BackgroundService
     {
         var space = report.IndexOf(' ');
         if (space < 0) return true;
+        // SMS servisi: rapor henüz oluşmadıysa 404 döner.
+        if (report.StartsWith("404 ")) return true;
         try
         {
             using var doc = JsonDocument.Parse(report[(space + 1)..]);
+            // SMS servisi biçimi: [{status, statusCode, ...}]; statusCode 0 = bekliyor.
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                if (doc.RootElement.GetArrayLength() == 0) return true;
+                foreach (var job in doc.RootElement.EnumerateArray())
+                    if (job.ValueKind == JsonValueKind.Object &&
+                        job.TryGetProperty("statusCode", out var sc) && sc.ToString() == "0")
+                        return true;
+                return false;
+            }
             if (!doc.RootElement.TryGetProperty("jobs", out var jobs) ||
                 jobs.ValueKind != JsonValueKind.Array || jobs.GetArrayLength() == 0)
                 return true;
