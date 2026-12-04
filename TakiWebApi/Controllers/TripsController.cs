@@ -26,12 +26,16 @@ public class TripsController : ControllerBase
     //         hakediş olarak yazarız (klasik Uber/Bolt modeli).
     // Değiştirip yeniden deploy etmek yeterli — DB şeması gerekmiyor.
     public const bool PlatformTakesFullFare = false;
-    public const decimal CommissionRate = 0.20m; // %20 aracılık ücreti
+    // Komisyon oranı (yüzde) panelden: SystemSettings "Commission.RatePercent".
+    // Ayar yoksa 0 — şimdilik kesinti yok, ücretin tamamı sürücüye yazılır.
+    public const string CommissionSettingKey = "Commission.RatePercent";
+    private readonly ISystemSettings _settings;
 
     public TripsController(ITripRepository tripRepository, IJwtService jwtService,
         IWalletRepository walletRepository, IDriverEarningRepository driverEarningRepository,
-        IPushNotificationService push, IRealtimeNotifier realtime)
+        IPushNotificationService push, IRealtimeNotifier realtime, ISystemSettings settings)
     {
+        _settings = settings;
         _push = push;
         _realtime = realtime;
         _tripRepository = tripRepository;
@@ -479,7 +483,8 @@ public class TripsController : ControllerBase
         if (trip?.DriverID is int driverId && fare > 0
             && !await _driverEarningRepository.ExistsForTripAsync(tripId))
         {
-            driverEarning = PlatformTakesFullFare ? 0m : Math.Round(fare * (1 - CommissionRate), 2);
+            var ratePercent = Math.Clamp(await _settings.GetDecimalAsync(CommissionSettingKey, 0m), 0m, 100m);
+            driverEarning = PlatformTakesFullFare ? 0m : Math.Round(fare * (1 - ratePercent / 100m), 2);
             platformCommission = fare - driverEarning;
             await _driverEarningRepository.CreateAsync(new DriverEarning
             {
