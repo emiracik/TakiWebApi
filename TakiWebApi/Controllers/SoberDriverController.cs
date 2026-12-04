@@ -2,6 +2,7 @@ using System.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
+using TakiWebApi.Data;
 using TakiWebApi.Security;
 
 namespace TakiWebApi.Controllers;
@@ -22,9 +23,11 @@ public class SoberDriverController : ControllerBase
     private static readonly string[] OpenStatuses = { "Searching", "Accepted", "Arrived", "VehicleCheck", "InProgress", "Delivered" };
 
     private readonly string _cs;
+    private readonly ISystemSettings _settings;
 
-    public SoberDriverController(IConfiguration config)
+    public SoberDriverController(IConfiguration config, ISystemSettings settings)
     {
+        _settings = settings;
         _cs = config.GetConnectionString("SqlServerConnection") ?? "";
     }
 
@@ -379,15 +382,14 @@ public class SoberDriverController : ControllerBase
         if (!await HasRequiredPhotosAsync(c, id, "After"))
             return Conflict(new { message = "Teslim fotoğrafları (ön, arka, sol, sağ, gösterge) gerekli." });
         await using var tx = (SqlTransaction)await c.BeginTransactionAsync();
-        // Önceden onaylanan fiyat: kesin bedel tahmini bedeldir. Komisyon ülke kuralından.
+        // Önceden onaylanan fiyat: kesin bedel tahmini bedeldir. Komisyon taksiyle aynı
+        // ayardan (Commission.RatePercent, yoksa 0); CommissionRules şimdilik kullanılmıyor.
+        var rate = Math.Clamp(await _settings.GetDecimalAsync(TripsController.CommissionSettingKey, 0m), 0m, 100m);
         var n = await ExecAsync(c, tx,
             "UPDATE r SET Status='Completed', CompletedAtUtc=SYSUTCDATETIME(), FinalFare=r.EstimatedFare, " +
-            "CommissionAmount = ROUND(r.EstimatedFare * ISNULL((" +
-            "  SELECT TOP 1 cr.RatePercent FROM CommissionRules cr JOIN FareZones z ON z.CountryId = cr.CountryId " +
-            "  JOIN FareTariffs t ON t.ZoneId = z.ZoneId WHERE t.TariffId = r.TariffId " +
-            "  ORDER BY CASE WHEN cr.Status='Published' THEN 0 ELSE 1 END, cr.Version DESC), 0) / 100.0, 2) " +
+            "CommissionAmount = ROUND(r.EstimatedFare * @Rate / 100.0, 2) " +
             "FROM SoberDriverRequests r WHERE r.RequestId=@Id AND r.DriverID=@D AND r.Status='Delivered'",
-            ("@Id", id), ("@D", did));
+            ("@Id", id), ("@D", did), ("@Rate", rate));
         if (n == 0) return Conflict(new { message = "Çağrı teslim aşamasında değil." });
         await LogEventAsync(c, tx, id, "Completed", "Driver", did, p?.Latitude, p?.Longitude, null);
         await tx.CommitAsync();
