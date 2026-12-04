@@ -1,0 +1,139 @@
+using TakiWebApi.Security;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
+using TakiWebApi.Data;
+using TakiWebApi.Services;
+using TakiWebApi.Models;
+using System.ComponentModel.DataAnnotations;
+
+namespace TakiWebApi.Controllers;
+
+public partial class MatchingController
+{
+    /// <summary>
+    /// Eşleştirme talebi durumunu getirir
+    /// </summary>
+    [HttpGet("request/{requestId}/status")]
+    public async Task<ActionResult<MatchingResponse>> GetMatchingRequestStatus(int requestId)
+    {
+        try
+        {
+            var request = await _matchingRepository.GetMatchingRequestByIdAsync(requestId);
+            
+            if (request == null)
+            {
+                return NotFound("Eşleştirme talebi bulunamadı.");
+            }
+            // Talebin yolcusu, atanan sürücü veya talebi kabul etmeden önce
+            // durumunu kontrol eden herhangi bir sürücü görebilir.
+            if (!User.IsPartyOf(request.PassengerID, request.DriverID) && !User.IsAnyDriver())
+            {
+                return Forbid();
+            }
+
+            var response = new MatchingResponse
+            {
+                MatchingRequestID = request.MatchingRequestID,
+                Status = request.Status,
+                DriverID = request.DriverID,
+                EstimatedCost = request.EstimatedCost,
+                Distance = request.EstimatedDistance,
+                RequestTime = request.RequestTime,
+                AcceptedTime = request.AcceptedTime,
+                Message = GetStatusMessage(request.Status)
+            };
+
+            return Ok(response);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, $"Error getting matching request status for ID {requestId}");
+            return StatusCode(500, "Talep durumu alınırken bir hata oluştu.");
+        }
+    }
+
+    /// <summary>
+    /// Yolcunun tüm eşleştirme taleplerini getirir
+    /// </summary>
+    [HttpGet("passenger/{passengerId}/requests")]
+    public async Task<ActionResult<IEnumerable<MatchingRequest>>> GetPassengerMatchingRequests(int passengerId)
+    {
+        try
+        {
+            var requests = await _matchingRepository.GetMatchingRequestsByPassengerAsync(passengerId);
+            return Ok(requests);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, $"Error getting matching requests for passenger {passengerId}");
+            return StatusCode(500, "Yolcu talepleri alınırken bir hata oluştu.");
+        }
+    }
+
+    /// <summary>
+    /// Eşleştirme talebini iptal eder
+    /// </summary>
+    [HttpDelete("request/{requestId}")]
+    public async Task<ActionResult<MatchingResponse>> CancelMatchingRequest(int requestId, [FromQuery] string? reason = null)
+    {
+        try
+        {
+            if (await RequestAccessAsync(requestId, r => User.IsPartyOf(r.PassengerID, r.DriverID)) is ActionResult denied)
+            {
+                return denied;
+            }
+            var before = await _matchingRepository.GetMatchingRequestByIdAsync(requestId);
+            var response = await _matchingRepository.CancelMatchingRequestAsync(requestId);
+            
+            if (response.Status == MatchingStatus.Cancelled)
+            {
+                decimal? fee = null;
+                if (before is { Status: MatchingStatus.Accepted, DriverID: int driverId })
+                {
+                    // Sürücü yola çıkmıştı: yolculuğu kapat, sürücüyü serbest bırak, haber ver.
+                    var trip = await _tripRepository.GetActiveTripByDriverIdAsync(driverId);
+                    if (trip?.TripID is int tripId && trip.PassengerID == before.PassengerID)
+                    {
+                        await _tripRepository.CancelInProgressTripAsync(tripId);
+                    }
+                    await _matchingRepository.SetDriverAvailabilityAsync(driverId, true);
+
+                    var byPassenger = User.IsPassenger(before.PassengerID);
+                    if (byPassenger && before.AcceptedTime is DateTime accepted &&
+                        DateTime.UtcNow - accepted > TimeSpan.FromMinutes(CancellationGraceMinutes))
+                    {
+                        fee = CancellationFee;
+                    }
+                    if (byPassenger)
+                    {
+                        _push.Notify(driverId, "driver", "Yolculuk iptal edildi",
+                            "Yolcu yolculuğu iptal etti.",
+                            new Dictionary<string, string> { ["type"] = "trip_cancelled", ["requestId"] = requestId.ToString() });
+                    }
+                }
+
+                var cleanReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim()[..Math.Min(reason.Trim().Length, 200)];
+                await _matchingRepository.SetCancellationInfoAsync(requestId, cleanReason, fee);
+                if (before != null && !User.IsPassenger(before.PassengerID))
+                {
+                    _realtime.Send(before.PassengerID, "user", "request_cancelled",
+                        new Dictionary<string, string> { ["requestId"] = requestId.ToString() });
+                }
+                _realtime.ToDrivers("pending_changed");
+                response.CancellationFee = fee;
+                if (fee is decimal f)
+                {
+                    response.Message = $"Talep iptal edildi. İptal ücreti: ₺{f:0.##}";
+                }
+                return Ok(response);
+            }
+            
+            return BadRequest(response);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, $"Error cancelling matching request {requestId}");
+            return StatusCode(500, "Talep iptal edilirken bir hata oluştu.");
+        }
+    }
+}

@@ -1,0 +1,127 @@
+using TakiWebApi.Security;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
+using TakiWebApi.Data;
+using TakiWebApi.Services;
+using TakiWebApi.Models;
+using System.ComponentModel.DataAnnotations;
+
+namespace TakiWebApi.Controllers;
+
+public partial class MatchingController
+{
+    public class FareEstimateRequest
+    {
+        public double PickupLatitude { get; set; }
+        public double PickupLongitude { get; set; }
+        public double DropoffLatitude { get; set; }
+        public double DropoffLongitude { get; set; }
+        public List<StopPoint>? Stops { get; set; }
+    }
+
+    /// <summary>
+    /// Talep oluşturmadan önce ücret önizlemesi: gerçek yol mesafesi, süre ve
+    /// her araç sınıfının ücreti. Talepte aynı hesap kullanılır.
+    /// </summary>
+    [HttpPost("estimate")]
+    public async Task<IActionResult> EstimateFare([FromBody] FareEstimateRequest req)
+    {
+        var route = await _matchingRepository.EstimateRouteAsync(new CreateMatchingRequest
+        {
+            PickupLatitude = req.PickupLatitude,
+            PickupLongitude = req.PickupLongitude,
+            DropoffLatitude = req.DropoffLatitude,
+            DropoffLongitude = req.DropoffLongitude,
+            Stops = req.Stops,
+        });
+        var fares = new Dictionary<string, decimal>();
+        foreach (var type in new[] { "economy", "comfort", "premium" })
+        {
+            fares[type] = await _matchingRepository.CalculateEstimatedCostAsync(route.DistanceKm, route.DurationMinutes, type);
+        }
+        return Ok(new
+        {
+            distanceKm = route.DistanceKm,
+            durationMinutes = route.DurationMinutes,
+            isRoadDistance = route.IsRoadDistance,
+            fares,
+        });
+    }
+
+    /// <summary>
+    /// İki nokta arasındaki mesafeyi hesaplar
+    /// </summary>
+    [HttpGet("calculate-distance")]
+    public async Task<ActionResult<double>> CalculateDistance(
+        [FromQuery, Required] double lat1,
+        [FromQuery, Required] double lng1,
+        [FromQuery, Required] double lat2,
+        [FromQuery, Required] double lng2)
+    {
+        try
+        {
+            var distance = await _matchingRepository.CalculateDistanceAsync(lat1, lng1, lat2, lng2);
+            return Ok(Math.Round(distance, 2));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error calculating distance");
+            return StatusCode(500, "Mesafe hesaplanırken bir hata oluştu.");
+        }
+    }
+
+    /// <summary>
+    /// Tahmini varış süresini hesaplar
+    /// </summary>
+    [HttpGet("estimate-arrival")]
+    public async Task<ActionResult<int>> EstimateArrivalTime(
+        [FromQuery, Required] double distanceKm,
+        [FromQuery] double avgSpeed = 30.0)
+    {
+        try
+        {
+            var estimatedTime = await _matchingRepository.EstimateArrivalTimeAsync(distanceKm, avgSpeed);
+            return Ok(estimatedTime);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error estimating arrival time");
+            return StatusCode(500, "Varış süresi hesaplanırken bir hata oluştu.");
+        }
+    }
+
+    /// <summary>
+    /// Yolculuk maliyetini hesaplar
+    /// </summary>
+    [HttpGet("calculate-cost")]
+    public async Task<ActionResult<decimal>> CalculateCost(
+        [FromQuery, Required] double distanceKm,
+        [FromQuery, Required] double durationMinutes,
+        [FromQuery] string? vehicleType = null)
+    {
+        try
+        {
+            var cost = await _matchingRepository.CalculateEstimatedCostAsync(distanceKm, durationMinutes, vehicleType);
+            return Ok(cost);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error calculating cost");
+            return StatusCode(500, "Maliyet hesaplanırken bir hata oluştu.");
+        }
+    }
+
+    private static string GetStatusMessage(MatchingStatus status)
+    {
+        return status switch
+        {
+            MatchingStatus.Pending => "Talep beklemede",
+            MatchingStatus.Accepted => "Talep kabul edildi",
+            MatchingStatus.Rejected => "Talep reddedildi",
+            MatchingStatus.Cancelled => "Talep iptal edildi",
+            MatchingStatus.Expired => "Talep süresi doldu",
+            MatchingStatus.CounterOffered => "Sürücü karşı teklif verdi",
+            _ => "Bilinmeyen durum"
+        };
+    }
+}
