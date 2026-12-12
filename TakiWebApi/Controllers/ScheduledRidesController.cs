@@ -40,6 +40,9 @@ public class ScheduledRidesController : ControllerBase
     {
         if (!ModelState.IsValid) return BadRequest(ModelState);
         if (!User.IsPassenger(ride.UserID)) return Forbid();
+        var area = HttpContext.RequestServices.GetRequiredService<Services.IServiceAreaService>();
+        if (!await area.CanRequestAsync(ride.UserID, ride.PickupLatitude, ride.PickupLongitude))
+            return UnprocessableEntity(new { code = "out_of_service_area", message = Services.ServiceAreaService.OutOfAreaMessage });
 
         var when = ride.ScheduledTime.Kind == DateTimeKind.Utc
             ? ride.ScheduledTime

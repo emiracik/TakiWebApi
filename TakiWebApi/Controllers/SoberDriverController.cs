@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 using TakiWebApi.Data;
 using TakiWebApi.Security;
+using TakiWebApi.Services;
 
 namespace TakiWebApi.Controllers;
 
@@ -23,11 +24,9 @@ public class SoberDriverController : ControllerBase
     private static readonly string[] OpenStatuses = { "Searching", "Accepted", "Arrived", "VehicleCheck", "InProgress", "Delivered" };
 
     private readonly string _cs;
-    private readonly ISystemSettings _settings;
 
-    public SoberDriverController(IConfiguration config, ISystemSettings settings)
+    public SoberDriverController(IConfiguration config)
     {
-        _settings = settings;
         _cs = config.GetConnectionString("SqlServerConnection") ?? "";
     }
 
@@ -120,6 +119,9 @@ public class SoberDriverController : ControllerBase
             return BadRequest(new { message = "Aracın şoföre emanet onayı gerekli." });
         if (string.IsNullOrWhiteSpace(r.PickupAddress) || string.IsNullOrWhiteSpace(r.DropoffAddress))
             return BadRequest(new { message = "Alış ve varış adresi gerekli." });
+        var area = HttpContext.RequestServices.GetRequiredService<IServiceAreaService>();
+        if (!await area.CanRequestAsync(uid, r.PickupLatitude, r.PickupLongitude))
+            return UnprocessableEntity(new { code = "out_of_service_area", message = ServiceAreaService.OutOfAreaMessage });
 
         await using var c = await OpenAsync();
         await using var tx = (SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.Serializable);
@@ -332,12 +334,19 @@ public class SoberDriverController : ControllerBase
         var busy = await ScalarAsync<int>(c, tx,
             $"SELECT COUNT(*) FROM SoberDriverRequests WHERE DriverID=@D AND Status IN ({InList(OpenStatuses)})", ("@D", did));
         if (busy > 0) return Conflict(new { message = "Devam eden bir ayık sürücü işin var." });
+        // Komisyon: kabul anında alış noktasının ülkesinde geçerli kural (Migrations/013).
+        var pickup = await RowAsync(c, tx, "SELECT PickupLatitude, PickupLongitude FROM SoberDriverRequests WHERE RequestId=@Id", ("@Id", id));
+        var rule = pickup == null ? new CommissionRule(null, 0m)
+            : await HttpContext.RequestServices.GetRequiredService<IServiceAreaService>().CommissionAtAsync(
+                Convert.ToDouble(pickup["PickupLatitude"]), Convert.ToDouble(pickup["PickupLongitude"]), DateTime.UtcNow);
         var n = await ExecAsync(c, tx,
-            "UPDATE r SET DriverID=@D, Status='Accepted', AcceptedAtUtc=SYSUTCDATETIME() " +
+            "UPDATE r SET DriverID=@D, Status='Accepted', AcceptedAtUtc=SYSUTCDATETIME(), " +
+            "CommissionRuleId=@Rule, CommissionRatePercent=@Rate " +
             "FROM SoberDriverRequests r JOIN UserVehicles v ON v.VehicleId = r.VehicleId " +
             "WHERE r.RequestId=@Id AND r.Status='Searching' " +
             "AND ((v.Transmission='Manual' AND @Man=1) OR (v.Transmission='Automatic' AND @Auto=1))",
-            ("@D", did), ("@Id", id), ("@Man", profile["CanDriveManual"]), ("@Auto", profile["CanDriveAutomatic"]));
+            ("@D", did), ("@Id", id), ("@Man", profile["CanDriveManual"]), ("@Auto", profile["CanDriveAutomatic"]),
+            ("@Rule", (object?)rule.RuleId ?? DBNull.Value), ("@Rate", rule.RatePercent));
         if (n == 0) return Conflict(new { message = "Çağrı artık açık değil ya da araç vitesi uygun değil." });
         await LogEventAsync(c, tx, id, "Accepted", "Driver", did, p?.Latitude, p?.Longitude, null);
         await tx.CommitAsync();
@@ -382,14 +391,13 @@ public class SoberDriverController : ControllerBase
         if (!await HasRequiredPhotosAsync(c, id, "After"))
             return Conflict(new { message = "Teslim fotoğrafları (ön, arka, sol, sağ, gösterge) gerekli." });
         await using var tx = (SqlTransaction)await c.BeginTransactionAsync();
-        // Önceden onaylanan fiyat: kesin bedel tahmini bedeldir. Komisyon taksiyle aynı
-        // ayardan (Commission.RatePercent, yoksa 0); CommissionRules şimdilik kullanılmıyor.
-        var rate = Math.Clamp(await _settings.GetDecimalAsync(TripsController.CommissionSettingKey, 0m), 0m, 100m);
+        // Önceden onaylanan fiyat: kesin bedel tahmini bedeldir. Komisyon kabul anında
+        // çağrıya yazılan orandan (CommissionRules, Migrations/013); yazılmamışsa 0.
         var n = await ExecAsync(c, tx,
             "UPDATE r SET Status='Completed', CompletedAtUtc=SYSUTCDATETIME(), FinalFare=r.EstimatedFare, " +
-            "CommissionAmount = ROUND(r.EstimatedFare * @Rate / 100.0, 2) " +
+            "CommissionAmount = ROUND(r.EstimatedFare * ISNULL(r.CommissionRatePercent, 0) / 100.0, 2) " +
             "FROM SoberDriverRequests r WHERE r.RequestId=@Id AND r.DriverID=@D AND r.Status='Delivered'",
-            ("@Id", id), ("@D", did), ("@Rate", rate));
+            ("@Id", id), ("@D", did));
         if (n == 0) return Conflict(new { message = "Çağrı teslim aşamasında değil." });
         await LogEventAsync(c, tx, id, "Completed", "Driver", did, p?.Latitude, p?.Longitude, null);
         await tx.CommitAsync();

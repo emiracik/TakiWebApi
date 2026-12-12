@@ -210,6 +210,16 @@ public partial class MatchingController
                     Status = RideStatus.inProgress
                 });
                 response.TripID = trip.TripID;
+                // Komisyon: kabul anında alış noktasının ülkesinde geçerli kural (Migrations/013).
+                // Yazılamazsa hakediş oranı 0 kalır (TripsController log düşer).
+                try
+                {
+                    await Area.StampTripAsync(trip.TripID, matchingRequest.PickupLatitude, matchingRequest.PickupLongitude);
+                }
+                catch (Exception stampEx)
+                {
+                    _logger.LogError(stampEx, $"Komisyon kuralı yolculuğa yazılamadı (tripId={trip.TripID})");
+                }
             }
         }
         catch (Exception tripEx)

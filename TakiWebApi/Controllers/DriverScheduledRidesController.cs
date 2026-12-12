@@ -297,6 +297,16 @@ public class DriverScheduledRidesController : ControllerBase
             PaymentMethod = ride.PaymentMethod,
             Status = RideStatus.inProgress,
         });
+        try
+        {
+            // Komisyon: yolculuk başladığı anda alış noktasının ülkesinde geçerli kural (Migrations/013).
+            await HttpContext.RequestServices.GetRequiredService<IServiceAreaService>()
+                .StampTripAsync(trip.TripID, ride.PickupLatitude, ride.PickupLongitude);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Komisyon kuralı yolculuğa yazılamadı (tripId={Trip})", trip.TripID);
+        }
 
         _push.Notify(ride.UserID, "user", "Şoförün yola çıktı",
             string.Join(" · ", new[] { ride.AssignedDriverName, ride.AssignedVehiclePlate }

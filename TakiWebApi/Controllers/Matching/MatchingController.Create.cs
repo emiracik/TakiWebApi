@@ -10,6 +10,15 @@ namespace TakiWebApi.Controllers;
 
 public partial class MatchingController
 {
+    // Hizmet bölgesi + ülke bazlı komisyon (Services/ServiceAreaService.cs, Migrations/013).
+    private IServiceAreaService Area => HttpContext.RequestServices.GetRequiredService<IServiceAreaService>();
+
+    // Alış noktası panelde aktif bir bölgede değilse 422 { code: "out_of_service_area" }; değilse null.
+    private async Task<ActionResult?> OutOfServiceAreaAsync(CreateMatchingRequest request) =>
+        await Area.CanRequestAsync(request.PassengerID, request.PickupLatitude, request.PickupLongitude)
+            ? null
+            : UnprocessableEntity(new { code = "out_of_service_area", message = ServiceAreaService.OutOfAreaMessage });
+
     /// <summary>
     /// Sürücünün "yeni talep" bildirimi (yeni tasarım):
     /// başlık "Sultanahmet → Nişantaşı", gövde "₺460 · Sana 1,2 km · 8,1 km".
@@ -68,6 +77,10 @@ public partial class MatchingController
             if (!User.IsPassenger(request.PassengerID))
             {
                 return Forbid();
+            }
+            if (await OutOfServiceAreaAsync(request) is ActionResult outOfArea)
+            {
+                return outOfArea;
             }
 
             _logger.LogInformation($"Finding best match for passenger {request.PassengerID}");
@@ -136,6 +149,10 @@ public partial class MatchingController
             if (!User.IsPassenger(request.PassengerID))
             {
                 return Forbid();
+            }
+            if (await OutOfServiceAreaAsync(request) is ActionResult outOfArea)
+            {
+                return outOfArea;
             }
 
             // Gerçek yol mesafesi (duraklar dahil)
