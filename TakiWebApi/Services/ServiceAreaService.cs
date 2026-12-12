@@ -10,6 +10,7 @@ namespace TakiWebApi.Services;
 /// <item>Komisyon: o bölgenin ülkesinde verilen anda geçerli, Status='Published' <c>CommissionRules</c>.
 ///   Kabul anında yolculuğa yazılır (<see cref="StampTripAsync"/>), hakediş o oranla hesaplanır.
 ///   Kural yoksa oran 0 ve log.</item>
+/// <item>Panelde <c>Commission.Enabled</c> kapalıysa (varsayılan) kurallara bakılmaz, oran 0.</item>
 /// <item>Muafiyet: SystemSettings <c>ServiceArea.ExemptUserIds</c> (mağaza inceleme hesapları).</item>
 /// </list>
 /// </summary>
@@ -37,6 +38,8 @@ public record CommissionRule(long? RuleId, decimal RatePercent);
 public class ServiceAreaService : IServiceAreaService
 {
     public const string KeyExempt = "ServiceArea.ExemptUserIds";
+    /// <summary>Panel anahtarı: 1 = komisyon kurallarına bakılır, 0/yok = komisyon kesilmez.</summary>
+    public const string KeyEnabled = "Commission.Enabled";
     public const string OutOfAreaMessage = "Bulunduğun bölge hizmet kapsamı dışında.";
 
     private readonly string _cs;
@@ -70,6 +73,9 @@ public class ServiceAreaService : IServiceAreaService
 
     public async Task<CommissionRule> CommissionAtAsync(double latitude, double longitude, DateTime utc)
     {
+        if (!await _settings.GetBoolAsync(KeyEnabled, false))
+            return new CommissionRule(null, 0m);
+
         await using var c = new SqlConnection(_cs);
         await c.OpenAsync();
         await using var cmd = new SqlCommand(

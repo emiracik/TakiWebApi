@@ -5,6 +5,8 @@
 -- aktif bölgenin ülkesinde o an geçerli 'Published' kural bulunur; kural numarası ve oranı
 -- yolculuğa yazılır, hakediş tamamlanınca bu kayıtlı oranla hesaplanır. Böylece sonradan
 -- yayımlanan kural eski yolculukları değiştirmez ve her kesintinin dayandığı kural görülür.
+-- Panel anahtarı SystemSettings 'Commission.Enabled': 1 ise kurallara bakılır, 0 (varsayılan) ise
+-- komisyon kesilmez. Anahtar yolculuğun kabul edildiği anda okunur.
 -- Kural bulunamazsa oran 0 yazılır (CommissionRuleId NULL) ve API log düşer.
 --
 -- Hizmet bölgesi: alış noktası Status='Active' bir FareZones sınırı içinde değilse API yeni
@@ -30,7 +32,8 @@ GO
 
 MERGE dbo.SystemSettings AS t
 USING (VALUES
-    ('ServiceArea.ExemptUserIds', N'', N'Bölge kontrolünden muaf yolcu UserID listesi, virgülle (mağaza inceleme hesapları)')
+    ('ServiceArea.ExemptUserIds', N'', N'Bölge kontrolünden muaf yolcu UserID listesi, virgülle (mağaza inceleme hesapları)'),
+    ('Commission.Enabled',        N'0', N'1: komisyon panelde ülkeye göre yayımlanan kurallardan kesilir; 0: komisyon kesilmez')
 ) AS s (SettingKey, SettingValue, Description)
 ON t.SettingKey = s.SettingKey
 WHEN NOT MATCHED THEN INSERT (SettingKey, SettingValue, Description) VALUES (s.SettingKey, s.SettingValue, s.Description);
