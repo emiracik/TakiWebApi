@@ -29,12 +29,15 @@ public class TripsController : ControllerBase
     // Komisyon oranı: yolculuk kabul edilirken panelde ülkeye göre yayımlanan
     // CommissionRules'tan yolculuğa yazılır (Services/ServiceAreaService.cs, Migrations/013).
     private readonly IServiceAreaService _area;
+    private readonly ILogger<TripsController> _logger;
 
     public TripsController(ITripRepository tripRepository, IJwtService jwtService,
         IWalletRepository walletRepository, IDriverEarningRepository driverEarningRepository,
-        IPushNotificationService push, IRealtimeNotifier realtime, IServiceAreaService area)
+        IPushNotificationService push, IRealtimeNotifier realtime, IServiceAreaService area,
+        ILogger<TripsController> logger)
     {
         _area = area;
+        _logger = logger;
         _push = push;
         _realtime = realtime;
         _tripRepository = tripRepository;
@@ -476,23 +479,46 @@ public class TripsController : ControllerBase
             }
         }
 
-        // Sürücü hakedişi — gelir modeline göre (PlatformTakesFullFare).
-        decimal driverEarning = 0m;
-        decimal platformCommission = fare;
+        // Sürücü hakedişi — gelir modeline göre (PlatformTakesFullFare). Oran kabulde
+        // yolculuğa yazılan kuraldan; okunamazsa hakediş YAZILMAZ (brüt tutar hakediş
+        // sayılmaz), earningPending döner ve sonraki onay/tamamlama denemesinde yeniden denenir.
+        decimal? driverEarning = 0m;
+        decimal? platformCommission = fare;
+        var earningPending = false;
         if (trip?.DriverID is int driverId && fare > 0
             && !await _driverEarningRepository.ExistsForTripAsync(tripId))
         {
-            var ratePercent = await _area.TripRateAsync(tripId);
-            driverEarning = PlatformTakesFullFare ? 0m : Math.Round(fare * (1 - ratePercent / 100m), 2);
-            platformCommission = fare - driverEarning;
-            await _area.SetTripCommissionAsync(tripId, platformCommission);
-            await _driverEarningRepository.CreateAsync(new DriverEarning
+            decimal ratePercent;
+            try
             {
-                DriverID = driverId,
-                TripID = tripId,
-                Amount = driverEarning,
-                EarnedAt = DateTime.UtcNow,
-            });
+                ratePercent = await _area.TripRateAsync(tripId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Yolculuk {TripId} komisyon oranı okunamadı; hakediş bekletiliyor.", tripId);
+                ratePercent = -1m;
+            }
+            if (ratePercent < 0m)
+            {
+                earningPending = true;
+                driverEarning = null;
+                platformCommission = null;
+            }
+            else
+            {
+                var earning = PlatformTakesFullFare ? 0m : Math.Round(fare * (1 - ratePercent / 100m), 2);
+                var commission = fare - earning;
+                await _area.SetTripCommissionAsync(tripId, commission);
+                await _driverEarningRepository.CreateAsync(new DriverEarning
+                {
+                    DriverID = driverId,
+                    TripID = tripId,
+                    Amount = earning,
+                    EarnedAt = DateTime.UtcNow,
+                });
+                driverEarning = earning;
+                platformCommission = commission;
+            }
         }
 
         return new
@@ -504,7 +530,8 @@ public class TripsController : ControllerBase
             walletShort,
             platformTakesFullFare = PlatformTakesFullFare,
             driverEarning,
-            platformCommission
+            platformCommission,
+            earningPending
         };
     }
 }

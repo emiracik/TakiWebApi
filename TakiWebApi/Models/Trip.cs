@@ -69,6 +69,11 @@ public class Trip
 
     public double? Distance { get; set; }
 
+    // Kabul anındaki komisyon kuralı (Migrations/013). Oran NULL = kural teknik
+    // hata yüzünden bulunamadı (tamamlanırken yeniden aranır); 0 = gerçekten komisyon yok.
+    public long? CommissionRuleId { get; set; }
+    public decimal? CommissionRatePercent { get; set; }
+
     // Navigation properties - removed virtual keyword since we're using ADO.NET
     [ForeignKey("PassengerID")]
     public User? Passenger { get; set; }

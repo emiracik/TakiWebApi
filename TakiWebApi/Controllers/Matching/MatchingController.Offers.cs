@@ -194,6 +194,10 @@ public partial class MatchingController
             var matchingRequest = await _matchingRepository.GetMatchingRequestByIdAsync(requestId);
             if (matchingRequest != null)
             {
+                // Komisyon: kabul anında alış noktasının ülkesinde geçerli kural, yolculuk kaydıyla
+                // aynı INSERT'te (Migrations/013). Teknik hatada oran NULL kalır, tamamlanınca yeniden aranır.
+                var rule = await Area.TryCommissionAtAsync(
+                    matchingRequest.PickupLatitude, matchingRequest.PickupLongitude, DateTime.UtcNow);
                 var trip = await _tripRepository.CreateTripAsync(new Trip
                 {
                     PassengerID = matchingRequest.PassengerID,
@@ -207,19 +211,11 @@ public partial class MatchingController
                     StartTime = DateTime.UtcNow,
                     Cost = matchingRequest.EstimatedCost,
                     Distance = matchingRequest.EstimatedDistance,
-                    Status = RideStatus.inProgress
+                    Status = RideStatus.inProgress,
+                    CommissionRuleId = rule?.RuleId,
+                    CommissionRatePercent = rule?.RatePercent
                 });
                 response.TripID = trip.TripID;
-                // Komisyon: kabul anında alış noktasının ülkesinde geçerli kural (Migrations/013).
-                // Yazılamazsa hakediş oranı 0 kalır (TripsController log düşer).
-                try
-                {
-                    await Area.StampTripAsync(trip.TripID, matchingRequest.PickupLatitude, matchingRequest.PickupLongitude);
-                }
-                catch (Exception stampEx)
-                {
-                    _logger.LogError(stampEx, $"Komisyon kuralı yolculuğa yazılamadı (tripId={trip.TripID})");
-                }
             }
         }
         catch (Exception tripEx)

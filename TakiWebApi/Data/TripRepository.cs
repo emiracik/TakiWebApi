@@ -283,9 +283,11 @@ public class TripRepository : ITripRepository
     {
         const string sql = @"
             INSERT INTO Trips (PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
-                EndLatitude, EndLongitude, StartTime, Cost, PaymentMethod, Distance, Status, CreatedDate, IsDeleted)
+                EndLatitude, EndLongitude, StartTime, Cost, PaymentMethod, Distance, Status, CreatedDate, IsDeleted,
+                CommissionRuleId, CommissionRatePercent)
             VALUES (@PassengerID, @DriverID, @StartAddress, @EndAddress, @StartLatitude, @StartLongitude,
-                @EndLatitude, @EndLongitude, @StartTime, @Cost, @PaymentMethod, @Distance, @Status, @CreatedDate, 0);
+                @EndLatitude, @EndLongitude, @StartTime, @Cost, @PaymentMethod, @Distance, @Status, @CreatedDate, 0,
+                @CommissionRuleId, @CommissionRatePercent);
             SELECT CAST(SCOPE_IDENTITY() as int);";
 
         using var connection = new SqlConnection(_connectionString);
@@ -304,6 +306,8 @@ public class TripRepository : ITripRepository
         command.Parameters.AddWithValue("@Distance", (object?)trip.Distance ?? DBNull.Value);
         command.Parameters.AddWithValue("@Status", trip.Status?.ToString() ?? RideStatus.inProgress.ToString());
         command.Parameters.AddWithValue("@CreatedDate", DateTime.UtcNow);
+        command.Parameters.AddWithValue("@CommissionRuleId", (object?)trip.CommissionRuleId ?? DBNull.Value);
+        command.Parameters.AddWithValue("@CommissionRatePercent", (object?)trip.CommissionRatePercent ?? DBNull.Value);
 
         await connection.OpenAsync();
         var newId = (int)(await command.ExecuteScalarAsync() ?? 0);

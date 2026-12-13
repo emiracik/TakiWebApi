@@ -281,6 +281,10 @@ public class DriverScheduledRidesController : ControllerBase
 
         await _rides.MarkStartedAsync(id, driverId, request.MatchingRequestID);
         await _matching.SetDriverAvailabilityAsync(driverId, false);
+        // Komisyon: başlatma anında alış noktasının ülkesinde geçerli kural, yolculuk kaydıyla
+        // aynı INSERT'te (Migrations/013). Teknik hatada oran NULL kalır, tamamlanınca yeniden aranır.
+        var rule = await HttpContext.RequestServices.GetRequiredService<IServiceAreaService>()
+            .TryCommissionAtAsync(ride.PickupLatitude, ride.PickupLongitude, DateTime.UtcNow);
         var trip = await _trips.CreateTripAsync(new Trip
         {
             PassengerID = ride.UserID,
@@ -296,17 +300,9 @@ public class DriverScheduledRidesController : ControllerBase
             Distance = route.DistanceKm,
             PaymentMethod = ride.PaymentMethod,
             Status = RideStatus.inProgress,
+            CommissionRuleId = rule?.RuleId,
+            CommissionRatePercent = rule?.RatePercent,
         });
-        try
-        {
-            // Komisyon: yolculuk başladığı anda alış noktasının ülkesinde geçerli kural (Migrations/013).
-            await HttpContext.RequestServices.GetRequiredService<IServiceAreaService>()
-                .StampTripAsync(trip.TripID, ride.PickupLatitude, ride.PickupLongitude);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Komisyon kuralı yolculuğa yazılamadı (tripId={Trip})", trip.TripID);
-        }
 
         _push.Notify(ride.UserID, "user", "Şoförün yola çıktı",
             string.Join(" · ", new[] { ride.AssignedDriverName, ride.AssignedVehiclePlate }

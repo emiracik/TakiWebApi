@@ -8,7 +8,7 @@ namespace TakiWebApi.Services;
 /// <list type="bullet">
 /// <item>Alış noktası <c>FareZones</c>'ta Status='Active' bir sınırın içinde değilse hizmet yok.</item>
 /// <item>Komisyon: o bölgenin ülkesinde verilen anda geçerli, Status='Published' <c>CommissionRules</c>.
-///   Kabul anında yolculuğa yazılır (<see cref="StampTripAsync"/>), hakediş o oranla hesaplanır.
+///   Kabul anında yolculuğa yazılır (yolculuk kaydıyla aynı INSERT), hakediş o oranla hesaplanır.
 ///   Kural yoksa oran 0 ve log.</item>
 /// <item>Panelde <c>Commission.Enabled</c> kapalıysa (varsayılan) kurallara bakılmaz, oran 0.</item>
 /// <item>Muafiyet: SystemSettings <c>ServiceArea.ExemptUserIds</c> (mağaza inceleme hesapları).</item>
@@ -22,10 +22,11 @@ public interface IServiceAreaService
     /// <summary>Noktadaki aktif bölgenin ülkesinde, verilen anda geçerli komisyon kuralı.</summary>
     Task<CommissionRule> CommissionAtAsync(double latitude, double longitude, DateTime utc);
 
-    /// <summary>Kabul edilen yolculuğa o anki kuralı yazar.</summary>
-    Task StampTripAsync(int tripId, double? latitude, double? longitude);
+    /// <summary>Yolculuk açılırken: kural (koordinat yoksa oran 0); teknik hatada null ve log.</summary>
+    Task<CommissionRule?> TryCommissionAtAsync(double? latitude, double? longitude, DateTime utc);
 
-    /// <summary>Yolculuğa yazılmış oran (yüzde); yazılmamışsa 0.</summary>
+    /// <summary>Yolculuğun kabulde yazılan oranı. Yazılamamışsa kabul anının kuralıyla yeniden
+    /// arar ve yazar; o da olmazsa fırlatır (hakediş yazılmaz).</summary>
     Task<decimal> TripRateAsync(int tripId);
 
     /// <summary>Tamamlanan yolculuğun kesinti tutarını kaydeder.</summary>
@@ -93,30 +94,49 @@ public class ServiceAreaService : IServiceAreaService
         return new CommissionRule(null, 0m);
     }
 
-    public async Task StampTripAsync(int tripId, double? latitude, double? longitude)
+    public async Task<CommissionRule?> TryCommissionAtAsync(double? latitude, double? longitude, DateTime utc)
     {
-        var rule = latitude is double lat && longitude is double lng
-            ? await CommissionAtAsync(lat, lng, DateTime.UtcNow)
-            : new CommissionRule(null, 0m);
-        await using var c = new SqlConnection(_cs);
-        await c.OpenAsync();
-        await using var cmd = new SqlCommand(
-            "UPDATE dbo.Trips SET CommissionRuleId = @R, CommissionRatePercent = @P WHERE TripID = @T", c);
-        cmd.Parameters.AddWithValue("@R", (object?)rule.RuleId ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@P", rule.RatePercent);
-        cmd.Parameters.AddWithValue("@T", tripId);
-        await cmd.ExecuteNonQueryAsync();
+        if (latitude is not double lat || longitude is not double lng) return new CommissionRule(null, 0m);
+        try
+        {
+            return await CommissionAtAsync(lat, lng, utc);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Komisyon kuralı okunamadı ({Lat}, {Lng}); yolculuk oransız açılıyor, tamamlanınca yeniden aranacak.", lat, lng);
+            return null;
+        }
     }
 
     public async Task<decimal> TripRateAsync(int tripId)
     {
         await using var c = new SqlConnection(_cs);
         await c.OpenAsync();
-        await using var cmd = new SqlCommand("SELECT CommissionRatePercent FROM dbo.Trips WHERE TripID = @T", c);
+        await using var cmd = new SqlCommand(
+            "SELECT CommissionRatePercent, StartLatitude, StartLongitude, StartTime FROM dbo.Trips WHERE TripID = @T", c);
         cmd.Parameters.AddWithValue("@T", tripId);
-        if (await cmd.ExecuteScalarAsync() is decimal rate) return Math.Clamp(rate, 0m, 100m);
-        _logger.LogWarning("Yolculuk {TripId} için kayıtlı komisyon yok; oran 0.", tripId);
-        return 0m;
+        double? lat = null, lng = null;
+        DateTime at = DateTime.UtcNow;
+        await using (var rd = await cmd.ExecuteReaderAsync())
+        {
+            if (!await rd.ReadAsync()) throw new InvalidOperationException($"Yolculuk {tripId} bulunamadı.");
+            if (!rd.IsDBNull(0)) return Math.Clamp(rd.GetDecimal(0), 0m, 100m);
+            if (!rd.IsDBNull(1)) lat = rd.GetDouble(1);
+            if (!rd.IsDBNull(2)) lng = rd.GetDouble(2);
+            if (!rd.IsDBNull(3)) at = rd.GetDateTime(3);
+        }
+
+        // Kabulde yazılamamış: kabul anının kuralıyla yeniden ara (hata olursa fırlatır,
+        // hakediş yazılmaz ve sonraki onay/tamamlama denemesinde tekrar aranır).
+        _logger.LogWarning("Yolculuk {TripId} oransız; kabul anı ({At}) kuralı yeniden aranıyor.", tripId, at);
+        var rule = lat is double la && lng is double lo ? await CommissionAtAsync(la, lo, at) : new CommissionRule(null, 0m);
+        await using var up = new SqlCommand(
+            "UPDATE dbo.Trips SET CommissionRuleId = @R, CommissionRatePercent = @P WHERE TripID = @T AND CommissionRatePercent IS NULL", c);
+        up.Parameters.AddWithValue("@R", (object?)rule.RuleId ?? DBNull.Value);
+        up.Parameters.AddWithValue("@P", rule.RatePercent);
+        up.Parameters.AddWithValue("@T", tripId);
+        await up.ExecuteNonQueryAsync();
+        return rule.RatePercent;
     }
 
     public async Task SetTripCommissionAsync(int tripId, decimal amount)
