@@ -135,8 +135,9 @@ public class SoberDriverController : ControllerBase
             $"SELECT COUNT(*) FROM SoberDriverRequests WHERE PassengerID=@U AND Status IN ({InList(OpenStatuses)})", ("@U", uid));
         if (open > 0) return Conflict(new { message = "Devam eden bir ayık sürücü çağrın var." });
 
-        var quote = await PriceAsync(c, tx, new QuoteRequest(r.PickupLatitude, r.PickupLongitude, r.DropoffLatitude, r.DropoffLongitude, r.DistanceKm));
-        if (quote == null) return UnprocessableEntity(new { message = "Bu bölgede ayık sürücü hizmeti henüz yok." });
+        // Gerçek çağrı: yalnız aktif bölge + yürürlükteki yayımlanmış tarife (taslak yalnız önizlemede).
+        var quote = await PriceAsync(c, tx, new QuoteRequest(r.PickupLatitude, r.PickupLongitude, r.DropoffLatitude, r.DropoffLongitude, r.DistanceKm), publishedOnly: true);
+        if (quote == null) return UnprocessableEntity(new { code = "no_published_tariff", message = "Bu bölgede ayık sürücü tarifesi henüz yayımlanmadı." });
 
         var id = await ScalarAsync<int>(c, tx,
             "INSERT SoberDriverRequests (PassengerID, VehicleId, PickupAddress, PickupLatitude, PickupLongitude, " +
@@ -472,9 +473,21 @@ public class SoberDriverController : ControllerBase
 
     /// Alış noktasının bölgesindeki 'sober_driver' tarifesi. Yayımlanmış tarife
     /// yoksa (ilk aşama) en son taslak kullanılır ve Provisional=true döner.
-    private static async Task<QuoteResult?> PriceAsync(SqlConnection c, SqlTransaction? tx, QuoteRequest q)
+    private static async Task<QuoteResult?> PriceAsync(SqlConnection c, SqlTransaction? tx, QuoteRequest q,
+        bool publishedOnly = false)
     {
-        var t = await RowAsync(c, tx,
+        // publishedOnly: alış noktasını sınırı içine alan Active bölge ve
+        // ValidFrom <= şimdi < ValidTo aralığındaki Published tarife. Önizlemede taslak da olur.
+        var t = publishedOnly
+            ? await RowAsync(c, tx,
+                "SELECT TOP 1 t.TariffId, t.CurrencyCode, t.OpeningFare, t.PerKmRate, t.MinimumFare, t.Status " +
+                "FROM FareTariffs t JOIN FareZones z ON z.ZoneId = t.ZoneId " +
+                "WHERE t.VehicleClass = @VC AND t.Status = 'Published' AND z.Status = 'Active' " +
+                "AND z.Boundary IS NOT NULL AND z.Boundary.STIntersects(geography::Point(@Lat, @Lng, 4326)) = 1 " +
+                "AND t.ValidFromUtc <= SYSUTCDATETIME() AND (t.ValidToUtc IS NULL OR t.ValidToUtc > SYSUTCDATETIME()) " +
+                "ORDER BY CASE WHEN z.ZoneType = 'Local' THEN 0 ELSE 1 END, t.ValidFromUtc DESC, t.Version DESC",
+                ("@VC", VehicleClass), ("@Lat", q.PickupLatitude), ("@Lng", q.PickupLongitude))
+            : await RowAsync(c, tx,
             "SELECT TOP 1 t.TariffId, t.CurrencyCode, t.OpeningFare, t.PerKmRate, t.MinimumFare, t.Status " +
             "FROM FareTariffs t JOIN FareZones z ON z.ZoneId = t.ZoneId " +
             "WHERE t.VehicleClass = @VC AND z.Status <> 'Closed' " +
