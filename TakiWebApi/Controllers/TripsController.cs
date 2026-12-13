@@ -236,29 +236,33 @@ public class TripsController : ControllerBase
     }
 
     /// <summary>
-    /// Yolcu gelmedi: sürücü kapıya vardıktan en az NoShowWaitMinutes dakika
-    /// sonra yolculuğu kapatır; yolcuya bekleme ücreti yansır, sürücü serbest kalır.
+    /// Yolcu gelmedi: sürücü kapıya vardıktan sonra ülke kuralındaki (CancellationRules,
+    /// PassengerNoShow) bekleme süresi dolunca yolculuğu kapatır; kuraldaki ücret yolcuya
+    /// yansır, sürücü serbest kalır. Kural yoksa 5 dk bekleme, ücret 0.
     /// </summary>
     [HttpPost("{tripId}/no-show")]
-    public async Task<IActionResult> MarkNoShow(int tripId, [FromServices] IConfiguration config,
-        [FromServices] IMatchingRepository matching)
+    public async Task<IActionResult> MarkNoShow(int tripId, [FromServices] IMatchingRepository matching)
     {
         if (await TripAccessAsync(tripId, t => User.IsDriver(t.DriverID)) is IActionResult denied)
         {
             return denied;
         }
-        var waitMinutes = config.GetValue("Fares:NoShowWaitMinutes", 5);
-        var fee = config.GetValue("Fares:NoShowFee", 50m);
+        var current = await _tripRepository.GetTripByIdAsync(tripId);
+        var terms = current?.StartLatitude is double lat && current.StartLongitude is double lng
+            ? await _area.CancellationTermsAsync(lat, lng, ServiceAreaService.PassengerNoShow)
+            : new CancellationTerms(null, 300, 0m, null);
+        var fee = terms.Fee;
+        var wait = TimeSpan.FromSeconds(terms.WaitSeconds);
         var (arrivedAt, pickedUpAt) = await _tripRepository.GetStagesAsync(tripId);
         if (arrivedAt == null || pickedUpAt != null)
         {
             return Conflict("Önce \"Kapıdayım\" demelisin; yolcu bindiyse bu işlem yapılamaz.");
         }
         var waited = DateTime.UtcNow - arrivedAt.Value;
-        if (waited < TimeSpan.FromMinutes(waitMinutes))
+        if (waited < wait)
         {
-            var left = (int)Math.Ceiling((TimeSpan.FromMinutes(waitMinutes) - waited).TotalMinutes);
-            return Conflict($"Yolcuyu en az {waitMinutes} dakika beklemelisin ({left} dk kaldı).");
+            var left = (int)Math.Ceiling((wait - waited).TotalMinutes);
+            return Conflict($"Yolcuyu en az {Math.Ceiling(wait.TotalMinutes)} dakika beklemelisin ({left} dk kaldı).");
         }
         if (!await _tripRepository.MarkNoShowAsync(tripId, fee))
         {
@@ -272,10 +276,12 @@ public class TripsController : ControllerBase
         if (trip?.PassengerID is int passengerId)
         {
             _push.Notify(passengerId, "user", "Yolculuk iptal edildi",
-                $"Sürücün {waitMinutes} dakikadan uzun bekledi. ₺{fee:0.##} bekleme ücreti uygulandı.",
+                fee > 0
+                    ? $"Sürücün kapıda bekledi, gelmedin. {fee:0.##} {terms.CurrencyCode} bekleme ücreti uygulandı."
+                    : "Sürücün kapıda bekledi, gelmedin; yolculuk kapatıldı.",
                 new Dictionary<string, string> { ["type"] = "no_show", ["tripId"] = tripId.ToString() });
         }
-        return Ok(new { noShowFee = fee });
+        return Ok(new { noShowFee = fee, currencyCode = terms.CurrencyCode });
     }
 
     /// <summary>Yolcu araca bindi; yolculuk süresi buradan başlar.</summary>

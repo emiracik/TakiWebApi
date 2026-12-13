@@ -71,6 +71,46 @@ public partial class MatchingController
     }
 
     /// <summary>
+    /// İptal ücreti önizlemesi: yolcu onay vermeden önce uygulanacak tutar, para birimi ve
+    /// ücretsiz süre. İptalin kendisiyle aynı hesaplama (ülke kuralı PassengerCancel).
+    /// feeNow: şimdi iptal edilirse alınacak tutar (0 = ücret yok);
+    /// freeSecondsLeft: ücretsiz sürenin kalanı (kabul edilmediyse ya da ücret 0 ise null).
+    /// </summary>
+    [HttpGet("request/{requestId}/cancellation-terms")]
+    public async Task<IActionResult> GetCancellationTerms(int requestId)
+    {
+        if (await RequestAccessAsync(requestId, r => User.IsPassenger(r.PassengerID)) is ActionResult denied)
+        {
+            return denied;
+        }
+        var request = (await _matchingRepository.GetMatchingRequestByIdAsync(requestId))!;
+        var terms = await Area.CancellationTermsAsync(
+            request.PickupLatitude, request.PickupLongitude, ServiceAreaService.PassengerCancel);
+        int? freeLeft = null;
+        if (request.Status == MatchingStatus.Accepted && request.AcceptedTime is DateTime accepted && terms.Fee > 0)
+        {
+            var left = terms.WaitSeconds - (int)(DateTime.UtcNow - accepted).TotalSeconds;
+            freeLeft = left > 0 ? left : null;
+        }
+        return Ok(new
+        {
+            feeNow = CancellationFeeNow(request, terms) ?? 0m,
+            fee = terms.Fee,
+            currencyCode = terms.CurrencyCode,
+            graceSeconds = terms.WaitSeconds,
+            freeSecondsLeft = freeLeft,
+        });
+    }
+
+    // Yolcu şimdi iptal ederse alınacak ücret: sürücü kabul etmiş, ücretsiz süre (WaitSeconds)
+    // geçmiş ve kural ücreti 0'dan büyükse tutar; yoksa null.
+    private static decimal? CancellationFeeNow(MatchingRequest request, CancellationTerms terms) =>
+        request.Status == MatchingStatus.Accepted && request.AcceptedTime is DateTime accepted
+        && terms.Fee > 0 && DateTime.UtcNow - accepted > TimeSpan.FromSeconds(terms.WaitSeconds)
+            ? terms.Fee
+            : null;
+
+    /// <summary>
     /// Eşleştirme talebini iptal eder
     /// </summary>
     [HttpDelete("request/{requestId}")]
@@ -88,6 +128,7 @@ public partial class MatchingController
             if (response.Status == MatchingStatus.Cancelled)
             {
                 decimal? fee = null;
+                string? feeCurrency = null;
                 if (before is { Status: MatchingStatus.Accepted, DriverID: int driverId })
                 {
                     // Sürücü yola çıkmıştı: yolculuğu kapat, sürücüyü serbest bırak, haber ver.
@@ -99,10 +140,16 @@ public partial class MatchingController
                     await _matchingRepository.SetDriverAvailabilityAsync(driverId, true);
 
                     var byPassenger = User.IsPassenger(before.PassengerID);
-                    if (byPassenger && before.AcceptedTime is DateTime accepted &&
-                        DateTime.UtcNow - accepted > TimeSpan.FromMinutes(CancellationGraceMinutes))
+                    if (byPassenger)
                     {
-                        fee = CancellationFee;
+                        // Ülke kuralı (CancellationRules, PassengerCancel) — önizlemeyle aynı hesap.
+                        var terms = await Area.CancellationTermsAsync(
+                            before.PickupLatitude, before.PickupLongitude, ServiceAreaService.PassengerCancel);
+                        if (CancellationFeeNow(before, terms) is decimal due)
+                        {
+                            fee = due;
+                            feeCurrency = terms.CurrencyCode;
+                        }
                     }
                     if (byPassenger)
                     {
@@ -123,7 +170,7 @@ public partial class MatchingController
                 response.CancellationFee = fee;
                 if (fee is decimal f)
                 {
-                    response.Message = $"Talep iptal edildi. İptal ücreti: ₺{f:0.##}";
+                    response.Message = $"Talep iptal edildi. İptal ücreti: {f:0.##} {feeCurrency}";
                 }
                 return Ok(response);
             }

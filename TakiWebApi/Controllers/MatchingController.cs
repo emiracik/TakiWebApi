@@ -60,7 +60,4 @@ public partial class MatchingController : ControllerBase
         });
     }
 
-    // Sürücü kabul ettikten bu kadar dakika sonra yolcu iptal ederse iptal ücreti uygulanır.
-    private int CancellationGraceMinutes => _config.GetValue("Fares:CancellationGraceMinutes", 3);
-    private decimal CancellationFee => _config.GetValue("Fares:CancellationFee", 50m);
 }
