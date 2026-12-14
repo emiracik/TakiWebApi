@@ -36,15 +36,9 @@ public partial class MatchingRepository
 SET XACT_ABORT ON;
 BEGIN TRAN;
 DECLARE @Now datetime2 = SYSUTCDATETIME();
-UPDATE MatchingRequests
-SET DriverID = @D, Status = @Accepted, AcceptedTime = @Now, UpdatedDate = @Now
-WHERE MatchingRequestID = @R AND IsDeleted = 0 AND Status = @From AND TripID IS NULL
-  AND (@From <> @Pending OR ExpiryTime IS NULL OR ExpiryTime > @Now)
-  AND (@From = @Pending OR DriverID = @D);
-IF @@ROWCOUNT = 0
-BEGIN
-    ROLLBACK; SELECT 1, CAST(NULL AS int); RETURN;
-END
+-- Önce sürücü: müsaitlik kontrolü + meşgul. Talep güncellemesinden ÖNCE olmalı — MatchingRequests'teki
+-- TR_MatchingRequests_AcceptRequest tetikleyicisi kabulde sürücüyü zaten meşgul yapar, sonra
+-- bakılırsa sürücü hep 'müsait değil' görünür.
 IF @RequireAvailable = 1
 BEGIN
     UPDATE DriverLocations SET IsAvailable = 0, UpdatedDate = @Now
@@ -57,6 +51,18 @@ BEGIN
 END
 ELSE
     UPDATE DriverLocations SET IsAvailable = 0, UpdatedDate = @Now WHERE DriverID = @D;
+
+UPDATE MatchingRequests
+SET DriverID = @D, Status = @Accepted, AcceptedTime = @Now, UpdatedDate = @Now
+WHERE MatchingRequestID = @R AND IsDeleted = 0 AND Status = @From AND TripID IS NULL
+  AND (@From <> @Pending OR ExpiryTime IS NULL OR ExpiryTime > @Now)
+  AND (@From = @Pending OR DriverID = @D);
+-- @@ROWCOUNT yerine kaydın kendisine bakılır (tetikleyici satır sayısını etkileyebilir).
+IF NOT EXISTS (SELECT 1 FROM MatchingRequests WHERE MatchingRequestID = @R AND Status = @Accepted
+               AND DriverID = @D AND AcceptedTime = @Now AND TripID IS NULL)
+BEGIN
+    ROLLBACK; SELECT 1, CAST(NULL AS int); RETURN;
+END
 
 INSERT INTO Trips (PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
     EndLatitude, EndLongitude, StartTime, Cost, PaymentMethod, Distance, Status, CreatedDate, IsDeleted,
