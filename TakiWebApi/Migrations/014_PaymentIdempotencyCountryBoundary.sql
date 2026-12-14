@@ -41,8 +41,9 @@ DECLARE @old sysname = (
     WHERE parent_object_id = OBJECT_ID(N'dbo.FareZones')
       AND definition LIKE N'%Country%Boundary%IS NULL%'
       AND name <> N'CK_FareZones_Boundary');
+DECLARE @drop nvarchar(400) = N'ALTER TABLE dbo.FareZones DROP CONSTRAINT ' + QUOTENAME(@old);
 IF @old IS NOT NULL
-    EXEC (N'ALTER TABLE dbo.FareZones DROP CONSTRAINT ' + QUOTENAME(@old));
+    EXEC (@drop);
 GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_FareZones_Boundary')
