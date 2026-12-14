@@ -149,20 +149,28 @@ public partial class MatchingController
                 }
             }
 
-            var response = await _matchingRepository.CancelMatchingRequestAsync(requestId);
+            // Talep + bağlı yolculuk + sürücü durumu tek işlemde (Migrations/015). Sürücü yolculuğu
+            // bitirdiyse (onay bekliyor / tamamlandı) hiçbir şey değişmez: iptal yerine onay gerekir.
+            var code = await _matchingRepository.CancelRequestWithTripAsync(requestId);
+            if (code == CancelRequestCode.TripFinishing)
+            {
+                return Conflict(new
+                {
+                    code = "trip_finishing",
+                    message = "Sürücü yolculuğu bitirdi; iptal edilemez. Lütfen ücreti onaylayın."
+                });
+            }
+            var response = new MatchingResponse
+            {
+                MatchingRequestID = requestId,
+                Status = code == CancelRequestCode.Ok ? MatchingStatus.Cancelled : (before?.Status ?? MatchingStatus.Pending),
+                Message = code == CancelRequestCode.Ok ? "Talep iptal edildi." : "Talep iptal edilemedi."
+            };
 
             if (response.Status == MatchingStatus.Cancelled)
             {
                 if (before is { Status: MatchingStatus.Accepted, DriverID: int driverId })
                 {
-                    // Sürücü yola çıkmıştı: yolculuğu kapat, sürücüyü serbest bırak, haber ver.
-                    var trip = await _tripRepository.GetActiveTripByDriverIdAsync(driverId);
-                    if (trip?.TripID is int tripId && trip.PassengerID == before.PassengerID)
-                    {
-                        await _tripRepository.CancelInProgressTripAsync(tripId);
-                    }
-                    await _matchingRepository.SetDriverAvailabilityAsync(driverId, true);
-
                     if (User.IsPassenger(before.PassengerID))
                     {
                         _push.Notify(driverId, "driver", "Yolculuk iptal edildi",

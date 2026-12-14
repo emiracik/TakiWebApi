@@ -47,6 +47,11 @@ public class Trip
     [NotMapped]
     public DateTime? PickedUpAt { get; set; }
 
+    // Yolculuğun bağlı olduğu talep (MatchingRequests.TripID, Migrations/015); aktif yolculuk
+    // uçlarında doldurulur — uygulama yeniden açılınca talep numarası buradan geri alınır.
+    [NotMapped]
+    public int? MatchingRequestID { get; set; }
+
     [Column(TypeName = "decimal(10,2)")]
     public decimal? Cost { get; set; }
 

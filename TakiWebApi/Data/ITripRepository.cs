@@ -35,6 +35,8 @@ public interface ITripRepository
 
     // Yolcu, sürücü kabul ettikten sonra iptal etti (yalnızca devam eden yolculuk).
     Task<bool> CancelInProgressTripAsync(int tripId);
+    // Yolculuğun bağlı olduğu talep (Migrations/015).
+    Task<int?> GetMatchingRequestIdAsync(int tripId);
 
     // Tamamlanmış yolculuğa bir kez bahşiş yazar (Migrations/003: Trips.TipAmount).
     Task<bool> SetTipAsync(int tripId, decimal amount);

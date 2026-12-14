@@ -29,23 +29,45 @@ public partial class MatchingController
                 return BadRequest("Sürücü şu anda müsait değil.");
             }
 
-            var response = await _matchingRepository.AcceptMatchingRequestAsync(driverId, requestId);
-
-            if (response.Status == MatchingStatus.Accepted)
+            var request = await _matchingRepository.GetMatchingRequestByIdAsync(requestId);
+            if (request == null)
             {
-                await CreateTripForAcceptedRequestAsync(response, requestId, driverId);
-                var accepted = await _matchingRepository.GetMatchingRequestByIdAsync(requestId);
-                if (accepted != null)
-                {
-                    _push.Notify(accepted.PassengerID, "user", "Sürücünüz yola çıktı",
-                        string.Join(" · ", new[] { response.DriverName, response.VehiclePlate }
-                            .Where(s => !string.IsNullOrWhiteSpace(s))),
-                        new Dictionary<string, string> { ["type"] = "request_accepted", ["requestId"] = requestId.ToString() });
-                }
-                _realtime.ToDrivers("pending_changed");
+                return NotFound("Eşleştirme talebi bulunamadı.");
             }
 
-            return Ok(response);
+            // Kabul + yolculuk kaydı + sürücünün meşgul olması tek işlemde: biri olmazsa hiçbiri olmaz.
+            var result = await AcceptWithTripAsync(request, driverId, MatchingStatus.Pending);
+            if (result.Code == AcceptTripCode.DriverNotAvailable)
+            {
+                return BadRequest("Sürücü şu anda müsait değil.");
+            }
+            if (result.Code != AcceptTripCode.Ok)
+            {
+                return Ok(new MatchingResponse
+                {
+                    MatchingRequestID = requestId,
+                    Status = MatchingStatus.Rejected,
+                    Message = "Talep kabul edilemedi. Talep bulunamadı, süresi dolmuş veya zaten işlem görmüş."
+                });
+            }
+
+            var driver = await _drivers.GetDriverByIdAsync(driverId);
+            _push.Notify(request.PassengerID, "user", "Sürücünüz yola çıktı",
+                string.Join(" · ", new[] { driver?.FullName, driver?.VehiclePlate }
+                    .Where(s => !string.IsNullOrWhiteSpace(s))),
+                new Dictionary<string, string> { ["type"] = "request_accepted", ["requestId"] = requestId.ToString() });
+            _realtime.ToDrivers("pending_changed");
+
+            return Ok(new MatchingResponse
+            {
+                MatchingRequestID = requestId,
+                Status = MatchingStatus.Accepted,
+                DriverID = driverId,
+                TripID = result.TripId,
+                RequestTime = request.RequestTime,
+                AcceptedTime = DateTime.UtcNow,
+                Message = "Talep başarıyla kabul edildi."
+            });
         }
         catch (Exception ex)
         {
@@ -122,18 +144,54 @@ public partial class MatchingController
                 return denied;
             }
             var countered = await _matchingRepository.GetMatchingRequestByIdAsync(requestId);
-            var response = await _matchingRepository.RespondToCounterOfferAsync(requestId, true);
-            if (countered?.DriverID is int offerDriverId && response.Status == MatchingStatus.Accepted)
+            if (countered is not { Status: MatchingStatus.CounterOffered, DriverID: int offerDriverId })
             {
-                _push.Notify(offerDriverId, "driver", "Teklifiniz kabul edildi", "Yolcuyu almak için yola çıkabilirsiniz.",
-                    new Dictionary<string, string> { ["type"] = "counter_accepted", ["requestId"] = requestId.ToString() });
+                return Ok(new MatchingResponse
+                {
+                    MatchingRequestID = requestId,
+                    Status = MatchingStatus.Rejected,
+                    Message = "Bu teklif artık geçerli değil."
+                });
             }
-            if (response.Status == MatchingStatus.Accepted && response.DriverID is int driverId)
+
+            // Sürücü hâlâ müsait mi, kabul + yolculuk + meşgul tek işlemde.
+            var result = await AcceptWithTripAsync(countered, offerDriverId, MatchingStatus.CounterOffered);
+            if (result.Code == AcceptTripCode.DriverNotAvailable)
             {
-                await CreateTripForAcceptedRequestAsync(response, requestId, driverId);
+                // Sürücü bu arada başka yolculuğa geçti: teklif düşer, yolcu yeniden çağırabilir.
+                await _matchingRepository.RespondToCounterOfferAsync(requestId, false);
+                _realtime.ToDrivers("pending_changed");
+                return Ok(new MatchingResponse
+                {
+                    MatchingRequestID = requestId,
+                    Status = MatchingStatus.Rejected,
+                    Message = "Sürücü artık müsait değil. Lütfen yeniden araç çağırın."
+                });
             }
+            if (result.Code != AcceptTripCode.Ok)
+            {
+                return Ok(new MatchingResponse
+                {
+                    MatchingRequestID = requestId,
+                    Status = MatchingStatus.Rejected,
+                    Message = "Bu teklif artık geçerli değil."
+                });
+            }
+
+            _push.Notify(offerDriverId, "driver", "Teklifiniz kabul edildi", "Yolcuyu almak için yola çıkabilirsiniz.",
+                new Dictionary<string, string> { ["type"] = "counter_accepted", ["requestId"] = requestId.ToString() });
             _realtime.ToDrivers("pending_changed");
-            return Ok(response);
+            return Ok(new MatchingResponse
+            {
+                MatchingRequestID = requestId,
+                Status = MatchingStatus.Accepted,
+                DriverID = offerDriverId,
+                TripID = result.TripId,
+                EstimatedCost = countered.EstimatedCost,
+                RequestTime = countered.RequestTime,
+                AcceptedTime = DateTime.UtcNow,
+                Message = "Teklif kabul edildi."
+            });
         }
         catch (Exception ex)
         {
@@ -183,47 +241,16 @@ public partial class MatchingController
         return User.IsAdmin() || allowed(request) ? null : Forbid();
     }
 
-    // Kabul edilen bir talep için gerçek Trip kaydını oluşturur ve sürücüyü
-    // meşgul yapar — hem normal kabul hem karşı-teklif-kabul akışında
-    // kullanılıyor.
-    private async Task CreateTripForAcceptedRequestAsync(MatchingResponse response, int requestId, int driverId)
+    // Kabul: talep Accepted + yolculuk kaydı (talebe bağlı, Migrations/015) + sürücü meşgul,
+    // tek veritabanı işleminde. Hata olursa hiçbiri yazılmaz ve çağıran 500 döner (eskiden
+    // yolculuk kaydı oluşmasa da "kabul edildi" dönüyordu, sürücü meşgul kalıyordu).
+    // Komisyon: kabul anında alış noktasının ülkesinde geçerli kural (Migrations/013); teknik
+    // hatada oran NULL kalır, tamamlanınca yeniden aranır.
+    private async Task<AcceptTripResult> AcceptWithTripAsync(MatchingRequest request, int driverId, MatchingStatus from)
     {
-        await _matchingRepository.SetDriverAvailabilityAsync(driverId, false);
-        try
-        {
-            var matchingRequest = await _matchingRepository.GetMatchingRequestByIdAsync(requestId);
-            if (matchingRequest != null)
-            {
-                // Komisyon: kabul anında alış noktasının ülkesinde geçerli kural, yolculuk kaydıyla
-                // aynı INSERT'te (Migrations/013). Teknik hatada oran NULL kalır, tamamlanınca yeniden aranır.
-                var rule = await Area.TryCommissionAtAsync(
-                    matchingRequest.PickupLatitude, matchingRequest.PickupLongitude, DateTime.UtcNow);
-                var trip = await _tripRepository.CreateTripAsync(new Trip
-                {
-                    PassengerID = matchingRequest.PassengerID,
-                    DriverID = driverId,
-                    StartAddress = matchingRequest.PickupAddress,
-                    EndAddress = matchingRequest.DropoffAddress,
-                    StartLatitude = matchingRequest.PickupLatitude,
-                    StartLongitude = matchingRequest.PickupLongitude,
-                    EndLatitude = matchingRequest.DropoffLatitude,
-                    EndLongitude = matchingRequest.DropoffLongitude,
-                    StartTime = DateTime.UtcNow,
-                    Cost = matchingRequest.EstimatedCost,
-                    Distance = matchingRequest.EstimatedDistance,
-                    Status = RideStatus.inProgress,
-                    CommissionRuleId = rule?.RuleId,
-                    CommissionRatePercent = rule?.RatePercent
-                });
-                response.TripID = trip.TripID;
-            }
-        }
-        catch (Exception tripEx)
-        {
-            // Trip kaydı oluşturulamasa bile eşleştirme kabulü geçerli
-            // kalsın — sadece logla.
-            _logger.LogError(tripEx, $"Trip kaydı oluşturulamadı (requestId={requestId})");
-        }
+        var rule = await Area.TryCommissionAtAsync(request.PickupLatitude, request.PickupLongitude, DateTime.UtcNow);
+        return await _matchingRepository.AcceptWithTripAsync(request.MatchingRequestID, driverId, from,
+            requireAvailable: true, rule?.RuleId, rule?.RatePercent, paymentMethod: null);
     }
 
     /// <summary>

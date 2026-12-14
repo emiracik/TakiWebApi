@@ -468,6 +468,16 @@ public class TripRepository : ITripRepository
         return rowsAffected > 0;
     }
 
+    public async Task<int?> GetMatchingRequestIdAsync(int tripId)
+    {
+        using var connection = new SqlConnection(_connectionString);
+        using var command = new SqlCommand(
+            "SELECT TOP 1 MatchingRequestID FROM MatchingRequests WHERE TripID = @T AND IsDeleted = 0", connection);
+        command.Parameters.AddWithValue("@T", tripId);
+        await connection.OpenAsync();
+        return await command.ExecuteScalarAsync() is int id ? id : null;
+    }
+
     public Task<Trip?> GetActiveTripByDriverIdAsync(int driverId) =>
         GetActiveTripAsync("DriverID", driverId);
 

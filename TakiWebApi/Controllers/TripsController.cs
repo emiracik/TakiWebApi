@@ -190,6 +190,7 @@ public class TripsController : ControllerBase
         if (trip.TripID is int id)
         {
             (trip.ArrivedAt, trip.PickedUpAt) = await _tripRepository.GetStagesAsync(id);
+            trip.MatchingRequestID = await _tripRepository.GetMatchingRequestIdAsync(id);
         }
         return Ok(trip);
     }
@@ -210,6 +211,7 @@ public class TripsController : ControllerBase
         if (trip.TripID is int id)
         {
             (trip.ArrivedAt, trip.PickedUpAt) = await _tripRepository.GetStagesAsync(id);
+            trip.MatchingRequestID = await _tripRepository.GetMatchingRequestIdAsync(id);
         }
         return Ok(trip);
     }

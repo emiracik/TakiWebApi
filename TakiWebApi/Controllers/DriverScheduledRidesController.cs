@@ -275,34 +275,30 @@ public class DriverScheduledRidesController : ControllerBase
             Status = MatchingStatus.Pending,
             ExpiryTime = DateTime.UtcNow.AddMinutes(15),
         });
-        var accepted = await _matching.AcceptMatchingRequestAsync(driverId, request.MatchingRequestID);
-        if (accepted.Status != MatchingStatus.Accepted)
-            return StatusCode(500, new { message = "Yolculuk başlatılamadı." });
-
-        await _rides.MarkStartedAsync(id, driverId, request.MatchingRequestID);
-        await _matching.SetDriverAvailabilityAsync(driverId, false);
-        // Komisyon: başlatma anında alış noktasının ülkesinde geçerli kural, yolculuk kaydıyla
-        // aynı INSERT'te (Migrations/013). Teknik hatada oran NULL kalır, tamamlanınca yeniden aranır.
+        // Komisyon: başlatma anında alış noktasının ülkesinde geçerli kural (Migrations/013);
+        // teknik hatada oran NULL kalır, tamamlanınca yeniden aranır.
         var rule = await HttpContext.RequestServices.GetRequiredService<IServiceAreaService>()
             .TryCommissionAtAsync(ride.PickupLatitude, ride.PickupLongitude, DateTime.UtcNow);
-        var trip = await _trips.CreateTripAsync(new Trip
+        // Kabul + yolculuk kaydı (talebe bağlı) + sürücü meşgul tek işlemde (Migrations/015).
+        // Olmazsa talep kapatılır, plan "Assigned" kalır ve şoför yeniden deneyebilir.
+        AcceptTripResult accepted;
+        try
         {
-            PassengerID = ride.UserID,
-            DriverID = driverId,
-            StartAddress = ride.PickupAddress,
-            EndAddress = ride.DropoffAddress,
-            StartLatitude = ride.PickupLatitude,
-            StartLongitude = ride.PickupLongitude,
-            EndLatitude = ride.DropoffLatitude,
-            EndLongitude = ride.DropoffLongitude,
-            StartTime = DateTime.UtcNow,
-            Cost = cost,
-            Distance = route.DistanceKm,
-            PaymentMethod = ride.PaymentMethod,
-            Status = RideStatus.inProgress,
-            CommissionRuleId = rule?.RuleId,
-            CommissionRatePercent = rule?.RatePercent,
-        });
+            accepted = await _matching.AcceptWithTripAsync(request.MatchingRequestID, driverId, MatchingStatus.Pending,
+                requireAvailable: false, rule?.RuleId, rule?.RatePercent, ride.PaymentMethod);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Planlı yolculuk {Id} başlatılamadı (talep {Req})", id, request.MatchingRequestID);
+            accepted = new AcceptTripResult(AcceptTripCode.RequestNotAvailable, null);
+        }
+        if (accepted.Code != AcceptTripCode.Ok || accepted.TripId is not int tripId)
+        {
+            await _matching.CancelPendingRequestAsync(request.MatchingRequestID);
+            return StatusCode(500, new { message = "Yolculuk başlatılamadı, lütfen tekrar dene." });
+        }
+        var trip = new Trip { TripID = tripId };
+        await _rides.MarkStartedAsync(id, driverId, request.MatchingRequestID);
 
         _push.Notify(ride.UserID, "user", "Şoförün yola çıktı",
             string.Join(" · ", new[] { ride.AssignedDriverName, ride.AssignedVehiclePlate }

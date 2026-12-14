@@ -31,6 +31,12 @@ public interface IMatchingRepository
     
     Task<MatchingResponse> CancelMatchingRequestAsync(int requestId);
 
+    // Kabul + yolculuk + sürücü durumu ve iptal, tek işlemde (Migrations/015).
+    Task<AcceptTripResult> AcceptWithTripAsync(int requestId, int driverId, MatchingStatus fromStatus,
+        bool requireAvailable, long? commissionRuleId, decimal? commissionRatePercent, string? paymentMethod);
+    Task<CancelRequestCode> CancelRequestWithTripAsync(int requestId);
+    Task CancelPendingRequestAsync(int requestId);
+
     // İptal nedeni ve ücreti (Migrations/003).
     Task SetCancellationInfoAsync(int requestId, string? reason, decimal? fee);
 
