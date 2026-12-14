@@ -10,4 +10,6 @@ public interface IDriverEarningRepository
     // Aynı yolculuk için ikinci kez hakediş yazılmasını önlemek amacıyla
     // (ör. hem confirm hem complete tetiklenirse).
     Task<bool> ExistsForTripAsync(int tripId);
+    // Yolculuğun kayıtlı hakediş tutarı; yoksa null (tekrar onayda kayıtlı tutar döner).
+    Task<decimal?> GetAmountForTripAsync(int tripId);
 }

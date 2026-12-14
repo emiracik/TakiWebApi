@@ -479,16 +479,21 @@ public class SoberDriverController : ControllerBase
         // Bölge seçimi önizlemede ve gerçek çağrıda aynı (ServiceAreaService.ZoneMatchSql):
         // alış noktasını kapsayan Active bölge, yerel önce. Gerçek çağrı (publishedOnly) yalnızca
         // geçerli aralıktaki Published tarifeyi alır; önizleme yayımlanmış yoksa AYNI bölgenin
-        // taslağını gösterir (Provisional=true) — başka bölgenin tarifesine düşmez. Published önce
-        // sıralandığı için yayımlanmış tarife varsa önizleme ile çağrı aynı tarifeyi seçer.
+        // taslağını gösterir (Provisional=true).
+        // Önce BÖLGE seçilir (yerel önce; bu sınıf için geçerli tarifesi — yayımlanmış ya da taslak —
+        // olan ilk bölge), sonra o bölgenin tarifesi. Yerel bölgede yalnızca taslak varsa ülke
+        // tarifesine geçilmez: önizleme taslağı gösterir, gerçek çağrı 'yayımlanmış tarife yok' der.
         var t = await RowAsync(c, tx,
+            "WITH zone AS (SELECT TOP 1 z.ZoneId FROM FareZones z WHERE " + ServiceAreaService.ZoneMatchSql + " " +
+            "AND EXISTS (SELECT 1 FROM FareTariffs t0 WHERE t0.ZoneId = z.ZoneId AND t0.VehicleClass = @VC " +
+            "AND t0.Status IN ('Published', 'Draft') AND (t0.ValidToUtc IS NULL OR t0.ValidToUtc > SYSUTCDATETIME())) " +
+            "ORDER BY " + ServiceAreaService.ZoneOrderSql + ", z.ZoneId) " +
             "SELECT TOP 1 t.TariffId, t.CurrencyCode, t.OpeningFare, t.PerKmRate, t.MinimumFare, t.Status " +
-            "FROM FareTariffs t JOIN FareZones z ON z.ZoneId = t.ZoneId " +
-            "WHERE t.VehicleClass = @VC AND " + ServiceAreaService.ZoneMatchSql + " " +
+            "FROM FareTariffs t JOIN zone ON zone.ZoneId = t.ZoneId " +
+            "WHERE t.VehicleClass = @VC " +
             "AND (t.ValidToUtc IS NULL OR t.ValidToUtc > SYSUTCDATETIME()) " +
             "AND ((t.Status = 'Published' AND t.ValidFromUtc <= SYSUTCDATETIME()) OR (@Pub = 0 AND t.Status = 'Draft')) " +
-            "ORDER BY CASE WHEN t.Status = 'Published' THEN 0 ELSE 1 END, " + ServiceAreaService.ZoneOrderSql + ", " +
-            "t.ValidFromUtc DESC, t.Version DESC",
+            "ORDER BY CASE WHEN t.Status = 'Published' THEN 0 ELSE 1 END, t.ValidFromUtc DESC, t.Version DESC",
             ("@VC", VehicleClass), ("@Lat", q.PickupLatitude), ("@Lng", q.PickupLongitude), ("@Pub", publishedOnly ? 1 : 0));
         if (t == null) return null;
 

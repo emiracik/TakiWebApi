@@ -14,6 +14,8 @@ public interface ISystemSettings
     Task<decimal> GetDecimalAsync(string key, decimal fallback);
     Task<int> GetIntAsync(string key, int fallback);
     Task<IReadOnlyDictionary<string, string>> GetAllAsync();
+    /// Ayarlar hiç okunamadıysa (teknik hata) fırlatır — para hesaplarında varsayılana düşmemek için.
+    Task<bool> GetBoolStrictAsync(string key, bool fallback = false);
 }
 
 public class SystemSettingsRepository : ISystemSettings
@@ -25,6 +27,7 @@ public class SystemSettingsRepository : ISystemSettings
     private readonly SemaphoreSlim _lock = new(1, 1);
     private Dictionary<string, string> _cache = new();
     private DateTime _loadedAt = DateTime.MinValue;
+    private bool _everLoaded;
 
     public SystemSettingsRepository(IConfiguration configuration, ILogger<SystemSettingsRepository> logger)
     {
@@ -56,6 +59,14 @@ public class SystemSettingsRepository : ISystemSettings
         };
     }
 
+    public async Task<bool> GetBoolStrictAsync(string key, bool fallback = false)
+    {
+        if (DateTime.UtcNow - _loadedAt > CacheFor) await ReloadAsync();
+        if (!_everLoaded)
+            throw new InvalidOperationException("SystemSettings okunamadı; değer bilinmiyor.");
+        return await GetBoolAsync(key, fallback);
+    }
+
     public async Task<decimal> GetDecimalAsync(string key, decimal fallback)
     {
         var v = (await GetAsync(key))?.Trim().Replace(',', '.');
@@ -83,11 +94,13 @@ public class SystemSettingsRepository : ISystemSettings
             while (await r.ReadAsync()) map[r.GetString(0)] = r.GetString(1);
             _cache = map;
             _loadedAt = DateTime.UtcNow;
+            _everLoaded = true;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "SystemSettings okunamadı; önceki/varsayılan değerler kullanılıyor");
-            _loadedAt = DateTime.UtcNow; // her istekte tekrar denemesin
+            // Hiç okunamadıysa bir sonraki istekte hemen yeniden dene; okunmuşsa önceki değerler 30 sn geçerli.
+            _loadedAt = _everLoaded ? DateTime.UtcNow : DateTime.MinValue;
         }
         finally
         {

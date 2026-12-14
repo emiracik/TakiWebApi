@@ -401,12 +401,12 @@ public class TripsController : ControllerBase
             return denied;
         }
         var ok = await _tripRepository.CompleteTripAsync(tripId, null);
-        if (!ok)
+        if (!ok && await NotCompletableAsync(tripId) is IActionResult refused)
         {
-            return NotFound("Yolculuk bulunamadı.");
+            return refused;
         }
         var result = await SettleTripAsync(tripId, null);
-        await NotifyOtherPartyAsync(tripId, "trip_confirmed");
+        if (ok) await NotifyOtherPartyAsync(tripId, "trip_confirmed");
         return Ok(result);
     }
 
@@ -422,12 +422,25 @@ public class TripsController : ControllerBase
             return denied;
         }
         var ok = await _tripRepository.CompleteTripAsync(tripId, finalCost);
-        if (!ok)
+        if (!ok && await NotCompletableAsync(tripId) is IActionResult refused)
         {
-            return NotFound("Yolculuk bulunamadı.");
+            return refused;
         }
         var result = await SettleTripAsync(tripId, finalCost);
         return Ok(result);
+    }
+
+    // Tamamlanamadıysa: zaten tamamlanmışsa null (tekrar çağrı — kayıtlı tutarlar döner,
+    // hiçbir şey değişmez); iptal edilmişse 409; yoksa 404.
+    private async Task<IActionResult?> NotCompletableAsync(int tripId)
+    {
+        var trip = await _tripRepository.GetTripByIdAsync(tripId);
+        return trip?.Status switch
+        {
+            RideStatus.completed => null,
+            RideStatus.cancelled => Conflict(new { code = "trip_cancelled", message = "İptal edilen yolculuk tamamlanamaz." }),
+            _ => NotFound("Yolculuk bulunamadı."),
+        };
     }
 
     // Yolculuğun diğer tarafına (sürücü çağırdıysa yolcuya, yolcu çağırdıysa
@@ -478,8 +491,14 @@ public class TripsController : ControllerBase
         decimal? driverEarning = 0m;
         decimal? platformCommission = fare;
         var earningPending = false;
-        if (trip?.DriverID is int driverId && fare > 0
-            && !await _driverEarningRepository.ExistsForTripAsync(tripId))
+        // Hakediş zaten yazılmışsa (tekrar onay/tamamlama) kayıtlı tutarlar döner, yeniden hesaplanmaz.
+        var stored = await _driverEarningRepository.GetAmountForTripAsync(tripId);
+        if (stored is decimal storedEarning)
+        {
+            driverEarning = storedEarning;
+            platformCommission = fare - storedEarning;
+        }
+        else if (trip?.DriverID is int driverId && fare > 0)
         {
             decimal ratePercent;
             try

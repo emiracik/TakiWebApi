@@ -76,6 +76,16 @@ public class DriverEarningRepository : IDriverEarningRepository
         return count > 0;
     }
 
+    public async Task<decimal?> GetAmountForTripAsync(int tripId)
+    {
+        const string sql = "SELECT TOP 1 Amount FROM DriverEarnings WHERE TripID = @TripId AND IsDeleted = 0";
+        using var connection = new SqlConnection(_connectionString);
+        using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@TripId", tripId);
+        await connection.OpenAsync();
+        return await command.ExecuteScalarAsync() is decimal d ? d : null;
+    }
+
     public async Task<decimal> GetTotalByDriverIdAsync(int driverId)
     {
         const string sql = @"

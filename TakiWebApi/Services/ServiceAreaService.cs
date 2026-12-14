@@ -75,7 +75,9 @@ public class ServiceAreaService : IServiceAreaService
         "z.Status = 'Active' AND z.Boundary IS NOT NULL " +
         "AND z.Boundary.STIntersects(geography::Point(@Lat, @Lng, 4326)) = 1 " +
         "AND (z.ZoneType = 'Local' OR EXISTS (SELECT 1 FROM dbo.ServiceCountries sc " +
-        "WHERE sc.CountryId = z.CountryId AND sc.CoverageMode = 'Country'))";
+        "WHERE sc.CountryId = z.CountryId AND sc.CoverageMode = 'Country')) " +
+        // Ülke panelde 'Closed' ise o ülkenin hiçbir bölgesi hizmet vermez ('Draft' engellemez).
+        "AND NOT EXISTS (SELECT 1 FROM dbo.ServiceCountries sx WHERE sx.CountryId = z.CountryId AND sx.Status = 'Closed')";
     public const string ZoneOrderSql = "CASE WHEN z.ZoneType = 'Local' THEN 0 ELSE 1 END";
 
     private const string ZoneSql =
@@ -94,7 +96,9 @@ public class ServiceAreaService : IServiceAreaService
 
     public async Task<CommissionRule> CommissionAtAsync(double latitude, double longitude, DateTime utc)
     {
-        if (!await _settings.GetBoolAsync(KeyEnabled, false))
+        // Ayar okunamazsa fırlatır (oran %0'a düşmez): kabulde oran NULL kalır, tamamlanınca
+        // yeniden aranır; yine okunamazsa hakediş bekletilir (Eren 14 Aralık).
+        if (!await _settings.GetBoolStrictAsync(KeyEnabled, false))
             return new CommissionRule(null, 0m);
 
         await using var c = new SqlConnection(_cs);

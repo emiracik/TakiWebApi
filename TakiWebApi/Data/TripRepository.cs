@@ -320,13 +320,18 @@ public class TripRepository : ITripRepository
         const string sql = @"
             UPDATE Trips
             SET Status = @Status,
-                EndTime = @EndTime,
+                EndTime = CASE WHEN Status = @Awaiting AND EndTime IS NOT NULL THEN EndTime ELSE @EndTime END,
                 Cost = ISNULL(@Cost, Cost),
                 UpdatedDate = @UpdatedDate
-            WHERE TripID = @TripId AND IsDeleted = 0";
+            WHERE TripID = @TripId AND IsDeleted = 0 AND Status IN (@InProgress, @Awaiting)";
+        // Yalnızca devam eden / onay bekleyen yolculuk tamamlanır: tamamlanmışın ücreti ve bitiş
+        // saati tekrar çağrıda değişmez, iptal edilmiş yolculuk tamamlanamaz (Eren 14 Aralık).
+        // Sürücünün "bitir" anındaki bitiş saati korunur.
 
         using var connection = new SqlConnection(_connectionString);
         using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@InProgress", RideStatus.inProgress.ToString());
+        command.Parameters.AddWithValue("@Awaiting", RideStatus.awaitingConfirmation.ToString());
         command.Parameters.AddWithValue("@Status", RideStatus.completed.ToString());
         command.Parameters.AddWithValue("@EndTime", DateTime.UtcNow);
         command.Parameters.AddWithValue("@Cost", (object?)finalCost ?? DBNull.Value);
