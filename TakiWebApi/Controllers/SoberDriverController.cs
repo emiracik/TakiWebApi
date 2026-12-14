@@ -476,27 +476,20 @@ public class SoberDriverController : ControllerBase
     private static async Task<QuoteResult?> PriceAsync(SqlConnection c, SqlTransaction? tx, QuoteRequest q,
         bool publishedOnly = false)
     {
-        // publishedOnly: alış noktasını sınırı içine alan Active bölge ve
-        // ValidFrom <= şimdi < ValidTo aralığındaki Published tarife. Önizlemede taslak da olur.
-        var t = publishedOnly
-            ? await RowAsync(c, tx,
-                "SELECT TOP 1 t.TariffId, t.CurrencyCode, t.OpeningFare, t.PerKmRate, t.MinimumFare, t.Status " +
-                "FROM FareTariffs t JOIN FareZones z ON z.ZoneId = t.ZoneId " +
-                "WHERE t.VehicleClass = @VC AND t.Status = 'Published' AND z.Status = 'Active' " +
-                "AND z.Boundary IS NOT NULL AND z.Boundary.STIntersects(geography::Point(@Lat, @Lng, 4326)) = 1 " +
-                "AND t.ValidFromUtc <= SYSUTCDATETIME() AND (t.ValidToUtc IS NULL OR t.ValidToUtc > SYSUTCDATETIME()) " +
-                "ORDER BY CASE WHEN z.ZoneType = 'Local' THEN 0 ELSE 1 END, t.ValidFromUtc DESC, t.Version DESC",
-                ("@VC", VehicleClass), ("@Lat", q.PickupLatitude), ("@Lng", q.PickupLongitude))
-            : await RowAsync(c, tx,
+        // Bölge seçimi önizlemede ve gerçek çağrıda aynı (ServiceAreaService.ZoneMatchSql):
+        // alış noktasını kapsayan Active bölge, yerel önce. Gerçek çağrı (publishedOnly) yalnızca
+        // geçerli aralıktaki Published tarifeyi alır; önizleme yayımlanmış yoksa AYNI bölgenin
+        // taslağını gösterir (Provisional=true) — başka bölgenin tarifesine düşmez. Published önce
+        // sıralandığı için yayımlanmış tarife varsa önizleme ile çağrı aynı tarifeyi seçer.
+        var t = await RowAsync(c, tx,
             "SELECT TOP 1 t.TariffId, t.CurrencyCode, t.OpeningFare, t.PerKmRate, t.MinimumFare, t.Status " +
             "FROM FareTariffs t JOIN FareZones z ON z.ZoneId = t.ZoneId " +
-            "WHERE t.VehicleClass = @VC AND z.Status <> 'Closed' " +
-            "AND (z.ZoneType = 'Country' OR z.Boundary.STIntersects(geography::Point(@Lat, @Lng, 4326)) = 1 OR t.Status = 'Draft') " +
+            "WHERE t.VehicleClass = @VC AND " + ServiceAreaService.ZoneMatchSql + " " +
             "AND (t.ValidToUtc IS NULL OR t.ValidToUtc > SYSUTCDATETIME()) " +
-            "AND (t.Status = 'Draft' OR t.ValidFromUtc <= SYSUTCDATETIME()) " +
-            "ORDER BY CASE WHEN t.Status = 'Published' THEN 0 ELSE 1 END, " +
-            "CASE WHEN z.ZoneType = 'Local' AND z.Boundary.STIntersects(geography::Point(@Lat, @Lng, 4326)) = 1 THEN 0 ELSE 1 END, t.Version DESC",
-            ("@VC", VehicleClass), ("@Lat", q.PickupLatitude), ("@Lng", q.PickupLongitude));
+            "AND ((t.Status = 'Published' AND t.ValidFromUtc <= SYSUTCDATETIME()) OR (@Pub = 0 AND t.Status = 'Draft')) " +
+            "ORDER BY CASE WHEN t.Status = 'Published' THEN 0 ELSE 1 END, " + ServiceAreaService.ZoneOrderSql + ", " +
+            "t.ValidFromUtc DESC, t.Version DESC",
+            ("@VC", VehicleClass), ("@Lat", q.PickupLatitude), ("@Lng", q.PickupLongitude), ("@Pub", publishedOnly ? 1 : 0));
         if (t == null) return null;
 
         // Yol mesafesi istemciden (OSRM) gelebilir; kuş uçuşunun 1–3 katı aralığına sıkıştırılır.

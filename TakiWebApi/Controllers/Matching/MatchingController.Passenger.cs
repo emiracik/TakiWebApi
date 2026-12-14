@@ -114,7 +114,8 @@ public partial class MatchingController
     /// Eşleştirme talebini iptal eder
     /// </summary>
     [HttpDelete("request/{requestId}")]
-    public async Task<ActionResult<MatchingResponse>> CancelMatchingRequest(int requestId, [FromQuery] string? reason = null)
+    public async Task<ActionResult<MatchingResponse>> CancelMatchingRequest(int requestId,
+        [FromQuery] string? reason = null, [FromQuery] decimal? expectedFee = null)
     {
         try
         {
@@ -123,12 +124,35 @@ public partial class MatchingController
                 return denied;
             }
             var before = await _matchingRepository.GetMatchingRequestByIdAsync(requestId);
+
+            // Yolcu iptalinde ücret İPTALDEN ÖNCE hesaplanır ve yolcunun ekranda onayladığı tutarla
+            // (expectedFee) karşılaştırılır. Ekran açıkken ücretsiz süre dolduysa ya da istemci tutar
+            // göndermediyse ücret onaysız yazılmaz: 409 + güncel koşullar döner, yolcu yeniden onaylar.
+            decimal? fee = null;
+            string? feeCurrency = null;
+            if (before is { Status: MatchingStatus.Accepted, DriverID: int } && User.IsPassenger(before.PassengerID))
+            {
+                var terms = await Area.CancellationTermsAsync(
+                    before.PickupLatitude, before.PickupLongitude, ServiceAreaService.PassengerCancel);
+                fee = CancellationFeeNow(before, terms);
+                feeCurrency = terms.CurrencyCode;
+                if ((fee ?? 0m) != (expectedFee ?? 0m))
+                {
+                    return Conflict(new
+                    {
+                        code = "cancellation_fee_changed",
+                        message = "İptal ücreti değişti, lütfen yeniden onaylayın.",
+                        feeNow = fee ?? 0m,
+                        fee = terms.Fee,
+                        currencyCode = terms.CurrencyCode,
+                    });
+                }
+            }
+
             var response = await _matchingRepository.CancelMatchingRequestAsync(requestId);
-            
+
             if (response.Status == MatchingStatus.Cancelled)
             {
-                decimal? fee = null;
-                string? feeCurrency = null;
                 if (before is { Status: MatchingStatus.Accepted, DriverID: int driverId })
                 {
                     // Sürücü yola çıkmıştı: yolculuğu kapat, sürücüyü serbest bırak, haber ver.
@@ -139,19 +163,7 @@ public partial class MatchingController
                     }
                     await _matchingRepository.SetDriverAvailabilityAsync(driverId, true);
 
-                    var byPassenger = User.IsPassenger(before.PassengerID);
-                    if (byPassenger)
-                    {
-                        // Ülke kuralı (CancellationRules, PassengerCancel) — önizlemeyle aynı hesap.
-                        var terms = await Area.CancellationTermsAsync(
-                            before.PickupLatitude, before.PickupLongitude, ServiceAreaService.PassengerCancel);
-                        if (CancellationFeeNow(before, terms) is decimal due)
-                        {
-                            fee = due;
-                            feeCurrency = terms.CurrencyCode;
-                        }
-                    }
-                    if (byPassenger)
+                    if (User.IsPassenger(before.PassengerID))
                     {
                         _push.Notify(driverId, "driver", "Yolculuk iptal edildi",
                             "Yolcu yolculuğu iptal etti.",
@@ -168,6 +180,7 @@ public partial class MatchingController
                 }
                 _realtime.ToDrivers("pending_changed");
                 response.CancellationFee = fee;
+                response.CancellationCurrency = fee is null ? null : feeCurrency;
                 if (fee is decimal f)
                 {
                     response.Message = $"Talep iptal edildi. İptal ücreti: {f:0.##} {feeCurrency}";

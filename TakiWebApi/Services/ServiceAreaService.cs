@@ -68,12 +68,19 @@ public class ServiceAreaService : IServiceAreaService
         _logger = logger;
     }
 
-    // Aktif bölge: yerel bölge, ülke geneli bölgeden önce.
-    private const string ZoneSql =
-        "SELECT TOP 1 z.CountryId FROM dbo.FareZones z " +
-        "WHERE z.Status = 'Active' AND z.Boundary IS NOT NULL " +
+    // Noktayı kapsayan bölge (alias z, parametreler @Lat/@Lng) — taksi, ayık sürücü önizleme ve
+    // gerçek çağrı aynı kuralı kullanır: Active bölge, sınırı noktayı içerir; ülke geneli bölge
+    // yalnızca ülkenin CoverageMode'u 'Country' iken sayılır. Sıralamada yerel bölge önce gelir.
+    public const string ZoneMatchSql =
+        "z.Status = 'Active' AND z.Boundary IS NOT NULL " +
         "AND z.Boundary.STIntersects(geography::Point(@Lat, @Lng, 4326)) = 1 " +
-        "ORDER BY CASE WHEN z.ZoneType = 'Local' THEN 0 ELSE 1 END, z.ZoneId";
+        "AND (z.ZoneType = 'Local' OR EXISTS (SELECT 1 FROM dbo.ServiceCountries sc " +
+        "WHERE sc.CountryId = z.CountryId AND sc.CoverageMode = 'Country'))";
+    public const string ZoneOrderSql = "CASE WHEN z.ZoneType = 'Local' THEN 0 ELSE 1 END";
+
+    private const string ZoneSql =
+        "SELECT TOP 1 z.CountryId FROM dbo.FareZones z WHERE " + ZoneMatchSql +
+        " ORDER BY " + ZoneOrderSql + ", z.ZoneId";
 
     public async Task<bool> CanRequestAsync(int passengerId, double latitude, double longitude)
     {

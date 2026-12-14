@@ -82,6 +82,8 @@ public class MatchingResponse
 
     // Yolcu iptalinde kesilecek iptal ücreti (varsa).
     public decimal? CancellationFee { get; set; }
+    // İptal ücretinin para birimi (ülke kuralı, ör. TRY / AZN).
+    public string? CancellationCurrency { get; set; }
 }
 
 public class FindNearbyDriversRequest

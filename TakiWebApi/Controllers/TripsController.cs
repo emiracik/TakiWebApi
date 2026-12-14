@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Data.SqlClient;
 using TakiWebApi.Data;
 using TakiWebApi.Models;
 using TakiWebApi.Services;
@@ -460,29 +461,13 @@ public class TripsController : ControllerBase
         bool walletCharged = false;
         bool walletShort = false;
 
+        // Cüzdan tahsilatı yolculuk başına bir kez (WalletTransactions.TripID tekil). Onay/tamamlama
+        // tekrar çağrılırsa — ör. hakediş ilk seferde bekletildiyse — yolcudan yeniden para çekilmez.
         if (method == "wallet" && trip?.PassengerID is int passengerId && fare > 0)
         {
-            var wallet = await _walletRepository.GetWalletByUserIdAsync(passengerId)
-                         ?? await _walletRepository.CreateWalletAsync(passengerId);
-            if (wallet.Balance >= fare)
-            {
-                await _walletRepository.AddTransactionAsync(new WalletTransaction
-                {
-                    WalletID = wallet.WalletID,
-                    UserID = passengerId,
-                    TransactionType = "TripPayment",
-                    Amount = -fare,
-                    Description = $"Yolculuk ödemesi (#{tripId})",
-                    TransactionDate = DateTime.Now
-                });
-                await _walletRepository.UpdateWalletBalanceAsync(
-                    wallet.WalletID, wallet.Balance - fare, wallet.TotalIn, wallet.TotalOut + fare);
-                walletCharged = true;
-            }
-            else
-            {
-                walletShort = true;
-            }
+            var charge = await _walletRepository.ChargeTripOnceAsync(passengerId, tripId, fare);
+            walletCharged = charge != TripChargeResult.InsufficientBalance;
+            walletShort = charge == TripChargeResult.InsufficientBalance;
         }
 
         // Sürücü hakedişi — gelir modeline göre (PlatformTakesFullFare). Oran kabulde
@@ -515,13 +500,20 @@ public class TripsController : ControllerBase
                 var earning = PlatformTakesFullFare ? 0m : Math.Round(fare * (1 - ratePercent / 100m), 2);
                 var commission = fare - earning;
                 await _area.SetTripCommissionAsync(tripId, commission);
-                await _driverEarningRepository.CreateAsync(new DriverEarning
+                try
                 {
-                    DriverID = driverId,
-                    TripID = tripId,
-                    Amount = earning,
-                    EarnedAt = DateTime.UtcNow,
-                });
+                    await _driverEarningRepository.CreateAsync(new DriverEarning
+                    {
+                        DriverID = driverId,
+                        TripID = tripId,
+                        Amount = earning,
+                        EarnedAt = DateTime.UtcNow,
+                    });
+                }
+                catch (SqlException ex) when (ex.Number is 2601 or 2627)
+                {
+                    // Eşzamanlı çağrı hakedişi az önce yazdı (UX_DriverEarnings_Trip); tutar aynı.
+                }
                 driverEarning = earning;
                 platformCommission = commission;
             }

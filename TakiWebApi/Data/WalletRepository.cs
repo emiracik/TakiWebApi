@@ -94,6 +94,58 @@ namespace TakiWebApi.Data
             return new Wallet { WalletID = walletId, UserID = userId, Balance = 0, TotalIn = 0, TotalOut = 0, LastUpdated = DateTime.Now };
         }
 
+        public async Task<TripChargeResult> ChargeTripOnceAsync(int userId, int tripId, decimal amount)
+        {
+            // Kilitli kontrol + koşullu bakiye düşümü + hareket kaydı aynı işlemde. Aynı yolculuk
+            // için hareket varsa (eşzamanlı çağrı dahil) tekrar çekilmez.
+            const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRAN;
+IF EXISTS (SELECT 1 FROM WalletTransactions WITH (UPDLOCK, HOLDLOCK)
+           WHERE TripID = @TripID AND TransactionType = 'TripPayment')
+BEGIN
+    COMMIT; SELECT 1; RETURN;
+END
+IF NOT EXISTS (SELECT 1 FROM Wallets WHERE UserID = @UserID AND IsDeleted = 0)
+    INSERT INTO Wallets (UserID, Balance, TotalIn, TotalOut) VALUES (@UserID, 0, 0, 0);
+DECLARE @W int;
+UPDATE TOP (1) Wallets
+SET @W = WalletID, Balance = Balance - @Amount, TotalOut = TotalOut + @Amount, LastUpdated = GETDATE()
+WHERE UserID = @UserID AND IsDeleted = 0 AND Balance >= @Amount;
+IF @W IS NULL
+BEGIN
+    COMMIT; SELECT 2; RETURN;
+END
+INSERT INTO WalletTransactions (WalletID, UserID, TripID, TransactionType, Amount, Description, TransactionDate)
+VALUES (@W, @UserID, @TripID, 'TripPayment', -@Amount, @Description, GETDATE());
+COMMIT;
+SELECT 0;";
+            using var connection = new SqlConnection(_connectionString);
+            using var command = new SqlCommand(sql, connection);
+            command.Parameters.AddWithValue("@UserID", userId);
+            command.Parameters.AddWithValue("@TripID", tripId);
+            command.Parameters.Add("@Amount", SqlDbType.Decimal).Value = amount;
+            command.Parameters["@Amount"].Precision = 18;
+            command.Parameters["@Amount"].Scale = 2;
+            command.Parameters.AddWithValue("@Description", $"Yolculuk ödemesi (#{tripId})");
+            await connection.OpenAsync();
+            try
+            {
+                var code = Convert.ToInt32(await command.ExecuteScalarAsync());
+                return code switch
+                {
+                    0 => TripChargeResult.Charged,
+                    1 => TripChargeResult.AlreadyCharged,
+                    _ => TripChargeResult.InsufficientBalance
+                };
+            }
+            catch (SqlException ex) when (ex.Number is 2601 or 2627)
+            {
+                // Tekil indeks: eşzamanlı ikinci tahsilat — işlem geri alındı, para çekilmedi.
+                return TripChargeResult.AlreadyCharged;
+            }
+        }
+
         private Wallet MapWallet(SqlDataReader reader)
         {
             return new Wallet
