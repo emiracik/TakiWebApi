@@ -36,7 +36,9 @@ public partial class MatchingRepository
                 WHERE d.IsDeleted = 0
                     AND dl.IsAvailable = 1
                     AND dl.IsOnline = 1
-                    AND dl.LocationTime > DATEADD(MINUTE, -30, GETUTCDATE())
+                    -- Çevrimiçi sayılma: son 3 dk içinde konum (sürücü uygulaması arka planda bile 10 sn'de
+                    -- bir gönderir). Uygulaması kapanan sürücü en geç 3 dk sonra eşleşmeden düşer (eskiden 30 dk).
+                    AND dl.LocationTime > DATEADD(MINUTE, -3, GETUTCDATE())
                     AND dl.Latitude BETWEEN -90 AND 90 AND dl.Longitude BETWEEN -180 AND 180
                     AND (@Class IS NULL OR {ClassRankSql("d.VehicleClass")} >= {ClassRankSql("@Class")})
             ) x

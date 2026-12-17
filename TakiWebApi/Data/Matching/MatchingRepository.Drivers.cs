@@ -55,7 +55,7 @@ public partial class MatchingRepository
             WHERE dl.DriverID = @DriverId 
                 AND dl.IsAvailable = 1 
                 AND dl.IsOnline = 1
-                AND dl.LocationTime > DATEADD(MINUTE, -30, GETUTCDATE())";
+                AND dl.LocationTime > DATEADD(MINUTE, -3, GETUTCDATE())";
 
         using var connection = new SqlConnection(_connectionString);
         using var command = new SqlCommand(sql, connection);
@@ -102,7 +102,7 @@ public partial class MatchingRepository
             SELECT LocationID, DriverID, Latitude, Longitude, IsAvailable, CurrentAddress,
                    LocationTime, Speed, Heading, IsOnline, CreatedDate, UpdatedDate
             FROM DriverLocations 
-            WHERE IsOnline = 1 AND LocationTime > DATEADD(MINUTE, -30, GETUTCDATE())
+            WHERE IsOnline = 1 AND LocationTime > DATEADD(MINUTE, -3, GETUTCDATE())
             ORDER BY LocationTime DESC";
 
         using var connection = new SqlConnection(_connectionString);
@@ -145,7 +145,7 @@ public partial class MatchingRepository
             WHERE dl.IsAvailable = 1 
                 AND dl.IsOnline = 1 
                 AND d.IsDeleted = 0
-                AND dl.LocationTime > DATEADD(MINUTE, -30, GETUTCDATE())";
+                AND dl.LocationTime > DATEADD(MINUTE, -3, GETUTCDATE())";
 
         using var connection = new SqlConnection(_connectionString);
         using var command = new SqlCommand(sql, connection);

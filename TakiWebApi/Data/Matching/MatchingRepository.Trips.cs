@@ -51,7 +51,7 @@ BEGIN
     END
     UPDATE DriverLocations SET IsAvailable = 0, UpdatedDate = @Now
     WHERE DriverID = @D AND IsAvailable = 1 AND IsOnline = 1
-      AND LocationTime > DATEADD(MINUTE, -30, GETUTCDATE());
+      AND LocationTime > DATEADD(MINUTE, -3, GETUTCDATE());
     IF @@ROWCOUNT = 0
     BEGIN
         ROLLBACK; SELECT 2, CAST(NULL AS int); RETURN;
