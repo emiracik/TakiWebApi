@@ -12,11 +12,13 @@ public partial class MatchingRepository
             INSERT INTO MatchingRequests 
             (PassengerID, PickupAddress, DropoffAddress, PickupLatitude, PickupLongitude, 
              DropoffLatitude, DropoffLongitude, EstimatedCost, EstimatedDistance, EstimatedDuration,
-             Status, RequestTime, ExpiryTime, Notes, MaxWaitTime, MinRating, MaxDistance, CreatedBy, CreatedDate)
-            VALUES 
+             Status, RequestTime, ExpiryTime, Notes, MaxWaitTime, MinRating, MaxDistance, CreatedBy, CreatedDate,
+             VehicleClass, CurrencyCode)
+            VALUES
             (@PassengerID, @PickupAddress, @DropoffAddress, @PickupLatitude, @PickupLongitude,
              @DropoffLatitude, @DropoffLongitude, @EstimatedCost, @EstimatedDistance, @EstimatedDuration,
-             @Status, @RequestTime, @ExpiryTime, @Notes, @MaxWaitTime, @MinRating, @MaxDistance, @CreatedBy, @CreatedDate);
+             @Status, @RequestTime, @ExpiryTime, @Notes, @MaxWaitTime, @MinRating, @MaxDistance, @CreatedBy, @CreatedDate,
+             @VehicleClass, @CurrencyCode);
             SELECT SCOPE_IDENTITY();";
 
         using var connection = new SqlConnection(_connectionString);
@@ -41,6 +43,8 @@ public partial class MatchingRepository
         command.Parameters.AddWithValue("@MaxDistance", (object?)request.MaxDistance ?? DBNull.Value);
         command.Parameters.AddWithValue("@CreatedBy", (object?)request.CreatedBy ?? DBNull.Value);
         command.Parameters.AddWithValue("@CreatedDate", request.CreatedDate);
+        command.Parameters.AddWithValue("@VehicleClass", VehicleClassOf(request.VehicleClass));
+        command.Parameters.AddWithValue("@CurrencyCode", string.IsNullOrWhiteSpace(request.CurrencyCode) ? "TRY" : request.CurrencyCode);
 
         await connection.OpenAsync();
         var id = Convert.ToInt32(await command.ExecuteScalarAsync());
@@ -56,7 +60,7 @@ public partial class MatchingRepository
                    PickupLatitude, PickupLongitude, DropoffLatitude, DropoffLongitude,
                    EstimatedCost, EstimatedDistance, EstimatedDuration, Status, RequestTime,
                    AcceptedTime, ExpiryTime, Notes, MaxWaitTime, MinRating, MaxDistance,
-                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, VehicleClass, CurrencyCode
             FROM MatchingRequests 
             WHERE MatchingRequestID = @RequestId AND IsDeleted = 0";
 
@@ -83,7 +87,7 @@ public partial class MatchingRepository
                    PickupLatitude, PickupLongitude, DropoffLatitude, DropoffLongitude,
                    EstimatedCost, EstimatedDistance, EstimatedDuration, Status, RequestTime,
                    AcceptedTime, ExpiryTime, Notes, MaxWaitTime, MinRating, MaxDistance,
-                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, VehicleClass, CurrencyCode
             FROM MatchingRequests 
             WHERE Status = @Status AND IsDeleted = 0 
             ORDER BY RequestTime ASC";
@@ -111,7 +115,7 @@ public partial class MatchingRepository
                    PickupLatitude, PickupLongitude, DropoffLatitude, DropoffLongitude,
                    EstimatedCost, EstimatedDistance, EstimatedDuration, Status, RequestTime,
                    AcceptedTime, ExpiryTime, Notes, MaxWaitTime, MinRating, MaxDistance,
-                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, VehicleClass, CurrencyCode
             FROM MatchingRequests 
             WHERE PassengerID = @PassengerId AND IsDeleted = 0 
             ORDER BY RequestTime DESC";
@@ -139,7 +143,7 @@ public partial class MatchingRepository
                    PickupLatitude, PickupLongitude, DropoffLatitude, DropoffLongitude,
                    EstimatedCost, EstimatedDistance, EstimatedDuration, Status, RequestTime,
                    AcceptedTime, ExpiryTime, Notes, MaxWaitTime, MinRating, MaxDistance,
-                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, VehicleClass, CurrencyCode
             FROM MatchingRequests 
             WHERE DriverID = @DriverId AND IsDeleted = 0 
             ORDER BY RequestTime DESC";
@@ -225,7 +229,7 @@ public partial class MatchingRepository
                    PickupLatitude, PickupLongitude, DropoffLatitude, DropoffLongitude,
                    EstimatedCost, EstimatedDistance, EstimatedDuration, Status, RequestTime,
                    AcceptedTime, ExpiryTime, Notes, MaxWaitTime, MinRating, MaxDistance,
-                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, VehicleClass, CurrencyCode
             FROM MatchingRequests 
             WHERE RequestTime >= @StartDate AND RequestTime <= @EndDate AND IsDeleted = 0 
             ORDER BY RequestTime DESC";

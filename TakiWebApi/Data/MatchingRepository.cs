@@ -58,8 +58,21 @@ public partial class MatchingRepository : IMatchingRepository
             UpdatedDate = reader.IsDBNull("UpdatedDate") ? null : reader.GetDateTime("UpdatedDate"),
             DeletedBy = reader.IsDBNull("DeletedBy") ? null : reader.GetInt32("DeletedBy"),
             DeletedDate = reader.IsDBNull("DeletedDate") ? null : reader.GetDateTime("DeletedDate"),
-            IsDeleted = reader.GetBoolean("IsDeleted")
+            IsDeleted = reader.GetBoolean("IsDeleted"),
+            VehicleClass = OptionalString(reader, "VehicleClass") ?? "economy",
+            CurrencyCode = OptionalString(reader, "CurrencyCode") ?? "TRY",
         };
+    }
+
+    // Sütun seçilmediyse ya da NULL ise null (Migrations/017 öncesi sorgular için güvenli).
+    private static string? OptionalString(SqlDataReader reader, string column)
+    {
+        for (var i = 0; i < reader.FieldCount; i++)
+        {
+            if (string.Equals(reader.GetName(i), column, StringComparison.OrdinalIgnoreCase))
+                return reader.IsDBNull(i) ? null : reader.GetString(i).Trim();
+        }
+        return null;
     }
 
     private static DriverLocation MapDriverLocationFromReader(SqlDataReader reader)

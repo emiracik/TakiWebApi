@@ -79,6 +79,9 @@ public class Trip
     public long? CommissionRuleId { get; set; }
     public decimal? CommissionRatePercent { get; set; }
 
+    // Ücretin para birimi (Migrations/017): bölge tarifesinin para birimi, yoksa TRY.
+    public string CurrencyCode { get; set; } = "TRY";
+
     // Navigation properties - removed virtual keyword since we're using ADO.NET
     [ForeignKey("PassengerID")]
     public User? Passenger { get; set; }

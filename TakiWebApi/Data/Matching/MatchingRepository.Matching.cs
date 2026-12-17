@@ -6,8 +6,14 @@ namespace TakiWebApi.Data;
 
 public partial class MatchingRepository
 {
+    /// Sürücü sınıfının sırası: premium (3) ≥ comfort (2) ≥ economy (1). Sürücü kendi sınıfındaki
+    /// ve daha alt sınıftaki talepleri alır (Migrations/017). SQL ifadesi: sütun adı verilir.
+    internal static string ClassRankSql(string column) =>
+        $"CASE {column} WHEN 'premium' THEN 3 WHEN 'comfort' THEN 2 ELSE 1 END";
+
     public async Task<IEnumerable<NearbyDriverResponse>> FindNearbyDriversAsync(
-        double latitude, double longitude, double radiusKm, int maxResults, double? minRating = null)
+        double latitude, double longitude, double radiusKm, int maxResults, double? minRating = null,
+        string? vehicleClass = null)
     {
         var nearbyDrivers = new List<NearbyDriverResponse>();
         
@@ -15,7 +21,8 @@ public partial class MatchingRepository
         // önce puana göre ilk N sürücü alınıp mesafeye sonra bakılıyordu: yakındaki uygun araç
         // listeden düşebiliyordu — Eren 14 Aralık, madde 5). Puanı olmayan yeni sürücü en az puan
         // şartından muaftır (eskiden 0 sayılıp hiç eşleşmiyordu). Eşit mesafede yüksek puan önce.
-        const string sql = @"
+        // Araç sınıfı verilirse yalnızca o sınıfa ya da üstüne uygun sürücüler (Migrations/017).
+        var sql = $@"
             SELECT TOP (@MaxResults) * FROM (
                 SELECT d.DriverID, d.FullName, d.PhoneNumber, d.VehiclePlate, d.VehicleModel, d.VehicleColor,
                     dl.Latitude, dl.Longitude, dl.IsAvailable,
@@ -31,6 +38,7 @@ public partial class MatchingRepository
                     AND dl.IsOnline = 1
                     AND dl.LocationTime > DATEADD(MINUTE, -30, GETUTCDATE())
                     AND dl.Latitude BETWEEN -90 AND 90 AND dl.Longitude BETWEEN -180 AND 180
+                    AND (@Class IS NULL OR {ClassRankSql("d.VehicleClass")} >= {ClassRankSql("@Class")})
             ) x
             WHERE x.DistanceKm <= @Radius
               AND (@MinRating IS NULL OR x.TotalRatings = 0 OR x.AverageRating >= @MinRating)
@@ -43,6 +51,7 @@ public partial class MatchingRepository
         command.Parameters.AddWithValue("@Lat", latitude);
         command.Parameters.AddWithValue("@Lng", longitude);
         command.Parameters.AddWithValue("@Radius", radiusKm);
+        command.Parameters.AddWithValue("@Class", vehicleClass is null ? DBNull.Value : VehicleClassOf(vehicleClass));
 
         await connection.OpenAsync();
         using var reader = await command.ExecuteReaderAsync();
@@ -86,24 +95,26 @@ public partial class MatchingRepository
         var route = await EstimateRouteAsync(request);
         var tripDistance = route.DistanceKm;
         var estimatedDuration = route.DurationMinutes;
-        var calculatedCost = await CalculateEstimatedCostAsync(tripDistance, estimatedDuration, request.VehicleType,
-            request.PickupLatitude, request.PickupLongitude);
+        var quote = await FareQuoteAsync(tripDistance, request.VehicleType, request.PickupLatitude, request.PickupLongitude);
+        var calculatedCost = quote.Amount;
+        var vehicleClass = VehicleClassOf(request.VehicleType);
 
         // Teklif sistemi: yolcu kendi ücretini önerdiyse (ör. "400 TL'ye götürür
-        // müsün?"), hesaplanan tarife yerine bu tutar geçerli olur.
+        // müsün?"), hesaplanan tarife yerine bu tutar geçerli olur (bölgenin para biriminde).
         var isCustomOffer = request.OfferedFare.HasValue && request.OfferedFare.Value > 0;
         var estimatedCost = isCustomOffer ? request.OfferedFare!.Value : calculatedCost;
 
-        // Promosyon indirimi (teklif verilen yolculuklarda uygulanmaz).
-        var discount = !isCustomOffer && request.AppliedPromotion is Promotion promo
+        // Promosyon indirimi (teklif verilen yolculuklarda uygulanmaz). Kupon tutarları TL olduğu
+        // için yalnızca TRY yolculuklarda uygulanır.
+        var discount = !isCustomOffer && quote.Currency == "TRY" && request.AppliedPromotion is Promotion promo
             ? promo.DiscountFor(estimatedCost)
             : 0m;
         estimatedCost -= discount;
 
-        // 2. Find nearby available drivers
+        // 2. Find nearby available drivers (talebin sınıfına uygun araçlar)
         var nearbyDrivers = await FindNearbyDriversAsync(
             request.PickupLatitude, request.PickupLongitude,
-            request.MaxDistance ?? 10.0, 5, request.MinRating);
+            request.MaxDistance ?? 10.0, 5, request.MinRating, vehicleClass);
 
         if (!nearbyDrivers.Any())
         {
@@ -136,7 +147,9 @@ public partial class MatchingRepository
             Notes = BuildNotes(request.Notes, request.VehicleType, isCustomOffer, calculatedCost,
                 stops, discount > 0 ? request.AppliedPromotion?.Code : null, discount),
             Status = MatchingStatus.Pending,
-            ExpiryTime = DateTime.UtcNow.AddMinutes(request.MaxWaitTime ?? 15)
+            ExpiryTime = DateTime.UtcNow.AddMinutes(request.MaxWaitTime ?? 15),
+            VehicleClass = vehicleClass,
+            CurrencyCode = quote.Currency,
         };
 
         var createdRequest = await CreateMatchingRequestAsync(matchingRequest);
@@ -151,11 +164,12 @@ public partial class MatchingRepository
             DriverPhone = bestDriver.PhoneNumber,
             Distance = bestDriver.Distance,
             EstimatedCost = estimatedCost,
+            CurrencyCode = quote.Currency,
             EstimatedArrival = bestDriver.EstimatedArrival,
             RequestTime = createdRequest.RequestTime,
             Discount = discount > 0 ? discount : null,
             Message = isCustomOffer
-                ? $"En uygun sürücü bulundu. Teklifiniz (₺{estimatedCost:0.##}) ile talep oluşturuldu."
+                ? $"En uygun sürücü bulundu. Teklifiniz ({estimatedCost:0.##} {quote.Currency}) ile talep oluşturuldu."
                 : "En uygun sürücü bulundu ve talep oluşturuldu."
         };
     }

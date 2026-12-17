@@ -79,7 +79,7 @@ public class TripSettlementService : ITripSettlementService
         var trip = await _trips.GetTripByIdAsync(tripId);
         if (trip?.PassengerID is not int passengerId) return false;
         var method = (trip.PaymentMethod ?? "cash").ToLowerInvariant();
-        if (method != "wallet")
+        if (method != "wallet" || trip.CurrencyCode != "TRY") // cüzdan TL
         {
             _logger.LogInformation("Yolculuk {TripId}: {Fee} iptal ücreti {Method} ödemeli, tahsil edilemedi; kayıtlı.",
                 tripId, fee, method);

@@ -20,7 +20,7 @@ public class TripRepository : ITripRepository
      const string sql = @"
          SELECT TripID, PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
              EndLatitude, EndLongitude, StartTime, EndTime, Cost, PaymentMethod, Distance, Status,
-             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, CurrencyCode
          FROM Trips
          ORDER BY CreatedDate DESC";
 
@@ -43,7 +43,7 @@ public class TripRepository : ITripRepository
      const string sql = @"
          SELECT TripID, PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
              EndLatitude, EndLongitude, StartTime, EndTime, Cost, PaymentMethod, Distance, Status,
-             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, CurrencyCode
          FROM Trips
          WHERE TripID = @TripId";
 
@@ -68,7 +68,7 @@ public class TripRepository : ITripRepository
      const string sql = @"
          SELECT TripID, PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
              EndLatitude, EndLongitude, StartTime, EndTime, Cost, PaymentMethod, Distance, Status,
-             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, CurrencyCode
          FROM Trips
          WHERE PassengerID = @PassengerId
          ORDER BY CreatedDate DESC";
@@ -94,7 +94,7 @@ public class TripRepository : ITripRepository
      const string sql = @"
          SELECT TripID, PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
              EndLatitude, EndLongitude, StartTime, EndTime, Cost, PaymentMethod, Distance, Status,
-             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, CurrencyCode
          FROM Trips
          WHERE DriverID = @DriverId
          ORDER BY CreatedDate DESC";
@@ -120,7 +120,7 @@ public class TripRepository : ITripRepository
      const string sql = @"
          SELECT TripID, PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
              EndLatitude, EndLongitude, StartTime, EndTime, Cost, PaymentMethod, Distance, Status,
-             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, CurrencyCode
          FROM Trips
          WHERE IsDeleted = 0
          ORDER BY CreatedDate DESC";
@@ -145,7 +145,7 @@ public class TripRepository : ITripRepository
      const string sql = @"
          SELECT TripID, PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
              EndLatitude, EndLongitude, StartTime, EndTime, Cost, PaymentMethod, Distance, Status,
-             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+             CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, CurrencyCode
          FROM Trips
          ORDER BY CreatedDate DESC
          OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY";
@@ -198,7 +198,7 @@ public class TripRepository : ITripRepository
         const string sql = @"
             SELECT TripID, PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
                    EndLatitude, EndLongitude, StartTime, EndTime, Cost, PaymentMethod,
-                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, CurrencyCode
             FROM Trips
             WHERE StartTime >= @StartDate AND StartTime <= @EndDate
             ORDER BY StartTime DESC";
@@ -225,7 +225,7 @@ public class TripRepository : ITripRepository
         const string sql = @"
             SELECT TripID, PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
                    EndLatitude, EndLongitude, StartTime, EndTime, Cost, PaymentMethod,
-                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+                   CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, CurrencyCode
             FROM Trips
             WHERE PaymentMethod = @PaymentMethod
             ORDER BY CreatedDate DESC";
@@ -506,7 +506,7 @@ public class TripRepository : ITripRepository
         var sql = $@"
             SELECT TOP 1 TripID, PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
                 EndLatitude, EndLongitude, StartTime, EndTime, Cost, PaymentMethod, Distance, Status,
-                CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
+                CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted, CurrencyCode
             FROM Trips
             WHERE {column} = @Id AND Status IN (@InProgress, @Awaiting) AND IsDeleted = 0
             ORDER BY StartTime DESC";
@@ -551,7 +551,19 @@ public class TripRepository : ITripRepository
             UpdatedDate = reader.IsDBNull("UpdatedDate") ? null : reader.GetDateTime("UpdatedDate"),
             DeletedBy = reader.IsDBNull("DeletedBy") ? null : reader.GetInt32("DeletedBy"),
             DeletedDate = reader.IsDBNull("DeletedDate") ? null : reader.GetDateTime("DeletedDate"),
-            IsDeleted = reader.GetBoolean("IsDeleted")
+            IsDeleted = reader.GetBoolean("IsDeleted"),
+            CurrencyCode = OptionalString(reader, "CurrencyCode") ?? "TRY",
         };
+    }
+
+    // Sütun seçilmediyse ya da NULL ise null (Migrations/017 öncesi sorgular için güvenli).
+    private static string? OptionalString(SqlDataReader reader, string column)
+    {
+        for (var i = 0; i < reader.FieldCount; i++)
+        {
+            if (string.Equals(reader.GetName(i), column, StringComparison.OrdinalIgnoreCase))
+                return reader.IsDBNull(i) ? null : reader.GetString(i).Trim();
+        }
+        return null;
     }
 }

@@ -35,6 +35,10 @@ public class Driver
     [StringLength(50)]
     public string? VehicleColor { get; set; }
 
+    // Araç sınıfı (Migrations/017): economy | comfort | premium — panelden atanır; sürücü kendi
+    // sınıfındaki ve daha alt sınıftaki talepleri alır.
+    public string VehicleClass { get; set; } = "economy";
+
     public int? CreatedBy { get; set; }
 
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;

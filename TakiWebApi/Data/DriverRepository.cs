@@ -18,7 +18,7 @@ public class DriverRepository : IDriverRepository
     {
         var drivers = new List<Driver>();
         const string sql = @"
-            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor,
+            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor, VehicleClass,
                    CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
             FROM Drivers
             ORDER BY CreatedDate DESC";
@@ -40,7 +40,7 @@ public class DriverRepository : IDriverRepository
     public async Task<Driver?> GetDriverByIdAsync(int driverId)
     {
         const string sql = @"
-            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor,
+            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor, VehicleClass,
                    CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
             FROM Drivers
             WHERE DriverID = @DriverId";
@@ -63,7 +63,7 @@ public class DriverRepository : IDriverRepository
     public async Task<Driver?> GetDriverByPhoneNumberAsync(string phoneNumber)
     {
         const string sql = @"
-            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor,
+            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor, VehicleClass,
                    CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
             FROM Drivers
             WHERE PhoneNumber = @PhoneNumber";
@@ -86,7 +86,7 @@ public class DriverRepository : IDriverRepository
     public async Task<Driver?> GetDriverByEmailAsync(string email)
     {
         const string sql = @"
-            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor,
+            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor, VehicleClass,
                    CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
             FROM Drivers
             WHERE Email = @Email";
@@ -110,7 +110,7 @@ public class DriverRepository : IDriverRepository
     {
         var drivers = new List<Driver>();
         const string sql = @"
-            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor,
+            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor, VehicleClass,
                    CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
             FROM Drivers
             WHERE IsDeleted = 0
@@ -134,7 +134,7 @@ public class DriverRepository : IDriverRepository
     {
         var drivers = new List<Driver>();
         const string sql = @"
-            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor,
+            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor, VehicleClass,
                    CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
             FROM Drivers
             ORDER BY CreatedDate DESC
@@ -186,7 +186,7 @@ public class DriverRepository : IDriverRepository
     {
         var drivers = new List<Driver>();
         const string sql = @"
-            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor,
+            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor, VehicleClass,
                    CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
             FROM Drivers
             WHERE FullName LIKE @SearchTerm
@@ -211,7 +211,7 @@ public class DriverRepository : IDriverRepository
     {
         var drivers = new List<Driver>();
         const string sql = @"
-            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor,
+            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor, VehicleClass,
                    CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
             FROM Drivers
             WHERE CreatedDate >= @StartDate AND CreatedDate <= @EndDate
@@ -237,7 +237,7 @@ public class DriverRepository : IDriverRepository
     {
         var drivers = new List<Driver>();
         const string sql = @"
-            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor,
+            SELECT DriverID, FullName, PhoneNumber, Email, PasswordHash, VehiclePlate, VehicleModel, VehicleColor, VehicleClass,
                    CreatedBy, CreatedDate, UpdatedBy, UpdatedDate, DeletedBy, DeletedDate, IsDeleted
             FROM Drivers
             WHERE VehiclePlate LIKE @VehiclePlate
@@ -270,6 +270,7 @@ public class DriverRepository : IDriverRepository
             VehiclePlate = reader.IsDBNull("VehiclePlate") ? null : reader.GetString("VehiclePlate"),
             VehicleModel = reader.IsDBNull("VehicleModel") ? null : reader.GetString("VehicleModel"),
             VehicleColor = reader.IsDBNull("VehicleColor") ? null : reader.GetString("VehicleColor"),
+            VehicleClass = reader.IsDBNull("VehicleClass") ? "economy" : reader.GetString("VehicleClass"),
             CreatedBy = reader.IsDBNull("CreatedBy") ? null : reader.GetInt32("CreatedBy"),
             CreatedDate = reader.GetDateTime("CreatedDate"),
             UpdatedBy = reader.IsDBNull("UpdatedBy") ? null : reader.GetInt32("UpdatedBy"),

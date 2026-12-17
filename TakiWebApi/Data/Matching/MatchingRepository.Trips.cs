@@ -9,6 +9,7 @@ public enum AcceptTripCode
     Ok = 0,
     RequestNotAvailable = 1, // talep artık beklenen durumda değil / süresi dolmuş
     DriverNotAvailable = 2,  // sürücü müsait değil (başka yolculukta, çevrimdışı)
+    VehicleClassMismatch = 3, // sürücünün araç sınıfı talebin sınıfından düşük (Migrations/017)
 }
 
 public enum CancelRequestCode
@@ -32,7 +33,7 @@ public partial class MatchingRepository
     public async Task<AcceptTripResult> AcceptWithTripAsync(int requestId, int driverId, MatchingStatus fromStatus,
         bool requireAvailable, long? commissionRuleId, decimal? commissionRatePercent, string? paymentMethod)
     {
-        const string sql = @"
+        var sql = @"
 SET XACT_ABORT ON;
 BEGIN TRAN;
 DECLARE @Now datetime2 = SYSUTCDATETIME();
@@ -41,6 +42,13 @@ DECLARE @Now datetime2 = SYSUTCDATETIME();
 -- bakılırsa sürücü hep 'müsait değil' görünür.
 IF @RequireAvailable = 1
 BEGIN
+    -- Araç sınıfı: sürücü talebin sınıfında ya da üstünde olmalı (premium ≥ comfort ≥ economy).
+    IF NOT EXISTS (SELECT 1 FROM Drivers d CROSS JOIN MatchingRequests mr
+                   WHERE d.DriverID = @D AND mr.MatchingRequestID = @R
+                     AND " + ClassRankSql("d.VehicleClass") + " >= " + ClassRankSql("ISNULL(mr.VehicleClass, 'economy')") + @")
+    BEGIN
+        ROLLBACK; SELECT 3, CAST(NULL AS int); RETURN;
+    END
     UPDATE DriverLocations SET IsAvailable = 0, UpdatedDate = @Now
     WHERE DriverID = @D AND IsAvailable = 1 AND IsOnline = 1
       AND LocationTime > DATEADD(MINUTE, -30, GETUTCDATE());
@@ -66,10 +74,10 @@ END
 
 INSERT INTO Trips (PassengerID, DriverID, StartAddress, EndAddress, StartLatitude, StartLongitude,
     EndLatitude, EndLongitude, StartTime, Cost, PaymentMethod, Distance, Status, CreatedDate, IsDeleted,
-    CommissionRuleId, CommissionRatePercent)
+    CommissionRuleId, CommissionRatePercent, CurrencyCode)
 SELECT PassengerID, @D, PickupAddress, DropoffAddress, PickupLatitude, PickupLongitude,
     DropoffLatitude, DropoffLongitude, @Now, EstimatedCost, @Pm, EstimatedDistance, @InProgress, @Now, 0,
-    @RuleId, @Rate
+    @RuleId, @Rate, ISNULL(CurrencyCode, 'TRY')
 FROM MatchingRequests WHERE MatchingRequestID = @R;
 DECLARE @T int = CAST(SCOPE_IDENTITY() AS int);
 UPDATE MatchingRequests SET TripID = @T WHERE MatchingRequestID = @R;

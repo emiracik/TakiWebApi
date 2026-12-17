@@ -21,7 +21,8 @@ public interface IMatchingRepository
 
     // Matching Algorithm Operations
     Task<IEnumerable<NearbyDriverResponse>> FindNearbyDriversAsync(
-        double latitude, double longitude, double radiusKm, int maxResults, double? minRating = null);
+        double latitude, double longitude, double radiusKm, int maxResults, double? minRating = null,
+        string? vehicleClass = null);
     
     Task<MatchingResponse?> FindBestMatchAsync(CreateMatchingRequest request);
     
@@ -51,6 +52,8 @@ public interface IMatchingRepository
     // Utility Operations
     Task<decimal> CalculateEstimatedCostAsync(double distanceKm, double durationMinutes, string? vehicleType = null,
         double? pickupLatitude = null, double? pickupLongitude = null);
+    // Ücret + para birimi (bölge tarifesi; yoksa sabit TRY). Migrations/017.
+    Task<FareQuote> FareQuoteAsync(double distanceKm, string? vehicleType, double? pickupLatitude, double? pickupLongitude);
     Task<double> CalculateDistanceAsync(double lat1, double lng1, double lat2, double lng2);
     Task<TakiWebApi.Services.RouteEstimate> EstimateRouteAsync(CreateMatchingRequest request);
     Task<int> EstimateArrivalTimeAsync(double distanceKm, double avgSpeed = 30.0);

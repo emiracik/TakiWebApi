@@ -67,6 +67,8 @@ public class MatchingResponse
     public string? DriverPhone { get; set; }
     public double? Distance { get; set; }
     public decimal? EstimatedCost { get; set; }
+    // Ücretin para birimi (Migrations/017; bölge tarifesi, yoksa TRY).
+    public string? CurrencyCode { get; set; }
     public string? EstimatedArrival { get; set; }
     public DateTime RequestTime { get; set; }
     public DateTime? AcceptedTime { get; set; }

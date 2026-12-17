@@ -4,6 +4,9 @@ using System.Data;
 
 namespace TakiWebApi.Data;
 
+/// Ücret ve para birimi (ISO 4217, ör. TRY / AZN).
+public record FareQuote(decimal Amount, string Currency);
+
 public partial class MatchingRepository
 {
     /// <summary>
@@ -30,33 +33,38 @@ public partial class MatchingRepository
         };
 
     public async Task<decimal> CalculateEstimatedCostAsync(double distanceKm, double durationMinutes, string? vehicleType = null,
-        double? pickupLatitude = null, double? pickupLongitude = null)
+        double? pickupLatitude = null, double? pickupLongitude = null) =>
+        (await FareQuoteAsync(distanceKm, vehicleType, pickupLatitude, pickupLongitude)).Amount;
+
+    /// <summary>
+    /// Ücret + para birimi. Tarife: alış noktasının bölgesinde bu sınıf için panelde yayımlanmış ve şu
+    /// an geçerli tarife (madde 38) — para birimi tarifeninki; yoksa koddaki sabitler (TRY). KM bazlı:
+    /// açılış + km × km ücreti, minimum altına inmez. Yuvarlama panelle aynı: 2 hane, yarım yukarı.
+    /// </summary>
+    public async Task<FareQuote> FareQuoteAsync(double distanceKm, string? vehicleType,
+        double? pickupLatitude, double? pickupLongitude)
     {
-        // Tarife: alış noktasının bölgesinde bu sınıf için panelde yayımlanmış ve şu an geçerli tarife
-        // (madde 38); yoksa koddaki sabitler. KM bazlı: açılış + km × km ücreti, minimum altına inmez.
-        // Yuvarlama panelle aynı: 2 hane, yarım yukarı (AwayFromZero).
-        var rates = pickupLatitude is double lat && pickupLongitude is double lng
+        var tariff = pickupLatitude is double lat && pickupLongitude is double lng
             ? await PublishedTariffAsync(lat, lng, VehicleClassOf(vehicleType))
             : null;
-        var (opening, perKm, minimum) = rates ?? GetFareRates(vehicleType);
+        var (opening, perKm, minimum) = tariff is { } t ? (t.Opening, t.PerKm, t.Minimum) : GetFareRates(vehicleType);
         var totalCost = opening + ((decimal)distanceKm * perKm);
 
         if (totalCost < minimum) totalCost = minimum;
 
-        return Math.Round(totalCost, 2, MidpointRounding.AwayFromZero);
+        return new FareQuote(Math.Round(totalCost, 2, MidpointRounding.AwayFromZero), tariff?.Currency ?? "TRY");
     }
 
     // Noktayı kapsayan bölgelerden (yerel önce) bu sınıf için yayımlanmış, geçerli tarifesi olan ilki.
-    // Şimdilik yalnızca TRY tarifeleri: uygulama ücretleri ₺ gösteriyor; başka para birimindeki
-    // tarife (ör. AZN) uygulamada para birimi gösterimi gelene kadar sabitlere düşer.
-    private async Task<(decimal Opening, decimal PerKm, decimal Minimum)?> PublishedTariffAsync(double lat, double lng, string vehicleClass)
+    private async Task<(decimal Opening, decimal PerKm, decimal Minimum, string Currency)?> PublishedTariffAsync(
+        double lat, double lng, string vehicleClass)
     {
         try
         {
             using var connection = new SqlConnection(_connectionString);
             using var command = new SqlCommand(
-                "SELECT TOP 1 t.OpeningFare, t.PerKmRate, t.MinimumFare FROM FareTariffs t JOIN FareZones z ON z.ZoneId = t.ZoneId " +
-                "WHERE t.VehicleClass = @VC AND t.Status = 'Published' AND t.CurrencyCode = 'TRY' " +
+                "SELECT TOP 1 t.OpeningFare, t.PerKmRate, t.MinimumFare, t.CurrencyCode FROM FareTariffs t JOIN FareZones z ON z.ZoneId = t.ZoneId " +
+                "WHERE t.VehicleClass = @VC AND t.Status = 'Published' " +
                 "AND t.ValidFromUtc <= SYSUTCDATETIME() AND (t.ValidToUtc IS NULL OR t.ValidToUtc > SYSUTCDATETIME()) " +
                 "AND " + TakiWebApi.Services.ServiceAreaService.ZoneMatchSql + " " +
                 "ORDER BY " + TakiWebApi.Services.ServiceAreaService.ZoneOrderSql + ", t.ValidFromUtc DESC, t.Version DESC",
@@ -67,7 +75,7 @@ public partial class MatchingRepository
             await connection.OpenAsync();
             using var r = await command.ExecuteReaderAsync();
             if (await r.ReadAsync())
-                return (r.GetDecimal(0), r.GetDecimal(1), r.GetDecimal(2));
+                return (r.GetDecimal(0), r.GetDecimal(1), r.GetDecimal(2), r.GetString(3).Trim());
         }
         catch (SqlException)
         {

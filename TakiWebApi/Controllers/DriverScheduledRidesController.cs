@@ -256,9 +256,9 @@ public class DriverScheduledRidesController : ControllerBase
             DropoffLongitude = ride.DropoffLongitude,
             VehicleType = ride.VehicleType,
         });
-        var cost = ride.EstimatedCost
-                   ?? await _matching.CalculateEstimatedCostAsync(route.DistanceKm, route.DurationMinutes, ride.VehicleType,
-                       ride.PickupLatitude, ride.PickupLongitude);
+        // Ücret ve para birimi: bölge tarifesi (Migrations/017); plandaki tahmini ücret varsa o tutar.
+        var quote = await _matching.FareQuoteAsync(route.DistanceKm, ride.VehicleType, ride.PickupLatitude, ride.PickupLongitude);
+        var cost = ride.EstimatedCost ?? quote.Amount;
 
         var request = await _matching.CreateMatchingRequestAsync(new MatchingRequest
         {
@@ -275,6 +275,8 @@ public class DriverScheduledRidesController : ControllerBase
             Notes = $"Planlı yolculuk #{ride.ScheduledRideID}",
             Status = MatchingStatus.Pending,
             ExpiryTime = DateTime.UtcNow.AddMinutes(15),
+            VehicleClass = MatchingRepository.VehicleClassOf(ride.VehicleType),
+            CurrencyCode = quote.Currency,
         });
         // Komisyon: başlatma anında alış noktasının ülkesinde geçerli kural (Migrations/013);
         // teknik hatada oran NULL kalır, tamamlanınca yeniden aranır.

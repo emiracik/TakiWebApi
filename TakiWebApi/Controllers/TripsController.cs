@@ -377,7 +377,7 @@ public class TripsController : ControllerBase
         if (trip?.PassengerID is int passengerId)
         {
             _push.Notify(passengerId, "user", "Yolculuğunuz tamamlandı",
-                $"Ücret: ₺{trip.Cost ?? finalCost ?? 0m:0.00}. Lütfen onaylayın.",
+                $"Ücret: {MoneyText.Format(trip.Cost ?? finalCost ?? 0m, trip.CurrencyCode, "0.00")}. Lütfen onaylayın.",
                 new Dictionary<string, string> { ["type"] = "trip_finished", ["tripId"] = tripId.ToString() });
         }
         return Ok(new
@@ -478,6 +478,13 @@ public class TripsController : ControllerBase
 
         // Cüzdan tahsilatı yolculuk başına bir kez (WalletTransactions.TripID tekil). Onay/tamamlama
         // tekrar çağrılırsa — ör. hakediş ilk seferde bekletildiyse — yolcudan yeniden para çekilmez.
+        // Cüzdan TL: başka para birimindeki yolculuk cüzdandan çekilmez, nakde çevrilir.
+        if (method == "wallet" && trip is not null && trip.CurrencyCode != "TRY")
+        {
+            await _tripRepository.SetPaymentMethodAsync(tripId, "cash");
+            method = "cash";
+            walletShort = true;
+        }
         if (method == "wallet" && trip?.PassengerID is int passengerId && fare > 0)
         {
             var charge = await _walletRepository.ChargeTripOnceAsync(passengerId, tripId, fare);

@@ -34,11 +34,15 @@ public partial class MatchingController
             DropoffLongitude = req.DropoffLongitude,
             Stops = req.Stops,
         });
+        // Her sınıfın ücreti ve para birimi (bölge tarifesi; yoksa sabit TRY). currencyCode: ekonomi
+        // sınıfınınki — uygulama bölgenin para birimi olarak kullanır.
         var fares = new Dictionary<string, decimal>();
+        var currencies = new Dictionary<string, string>();
         foreach (var type in new[] { "economy", "comfort", "premium" })
         {
-            fares[type] = await _matchingRepository.CalculateEstimatedCostAsync(route.DistanceKm, route.DurationMinutes, type,
-                req.PickupLatitude, req.PickupLongitude);
+            var quote = await _matchingRepository.FareQuoteAsync(route.DistanceKm, type, req.PickupLatitude, req.PickupLongitude);
+            fares[type] = quote.Amount;
+            currencies[type] = quote.Currency;
         }
         return Ok(new
         {
@@ -46,6 +50,8 @@ public partial class MatchingController
             durationMinutes = route.DurationMinutes,
             isRoadDistance = route.IsRoadDistance,
             fares,
+            currencies,
+            currencyCode = currencies["economy"],
         });
     }
 

@@ -41,6 +41,10 @@ public partial class MatchingController
             {
                 return BadRequest("Sürücü şu anda müsait değil.");
             }
+            if (result.Code == AcceptTripCode.VehicleClassMismatch)
+            {
+                return BadRequest("Bu talep daha üst sınıf bir araç istiyor; aracın bu talebe uygun değil.");
+            }
             if (result.Code != AcceptTripCode.Ok)
             {
                 return Ok(new MatchingResponse
@@ -109,7 +113,8 @@ public partial class MatchingController
                 var maxAllowed = Math.Round(baseFare * 1.5m, 2);
                 if (amount < minAllowed || amount > maxAllowed)
                 {
-                    return BadRequest($"Teklif ₺{minAllowed:0} ile ₺{maxAllowed:0} arasında olmalı.");
+                    var cur = existingRequest.CurrencyCode;
+                    return BadRequest($"Teklif {MoneyText.Format(minAllowed, cur, "0")} ile {MoneyText.Format(maxAllowed, cur, "0")} arasında olmalı.");
                 }
             }
 
@@ -117,7 +122,7 @@ public partial class MatchingController
             if (existingRequest != null)
             {
                 _push.Notify(existingRequest.PassengerID, "user", "Sürücüden karşı teklif",
-                    $"Sürücü yolculuk için ₺{amount:0} teklif etti.",
+                    $"Sürücü yolculuk için {MoneyText.Format(amount, existingRequest.CurrencyCode, "0")} teklif etti.",
                     new Dictionary<string, string> { ["type"] = "counter_offer", ["requestId"] = requestId.ToString() });
             }
             _realtime.ToDrivers("pending_changed");
@@ -156,9 +161,10 @@ public partial class MatchingController
 
             // Sürücü hâlâ müsait mi, kabul + yolculuk + meşgul tek işlemde.
             var result = await AcceptWithTripAsync(countered, offerDriverId, MatchingStatus.CounterOffered);
-            if (result.Code == AcceptTripCode.DriverNotAvailable)
+            if (result.Code is AcceptTripCode.DriverNotAvailable or AcceptTripCode.VehicleClassMismatch)
             {
-                // Sürücü bu arada başka yolculuğa geçti: teklif düşer, yolcu yeniden çağırabilir.
+                // Sürücü bu arada başka yolculuğa geçti (ya da aracı bu sınıfa uygun değil): teklif
+                // düşer, yolcu yeniden çağırabilir.
                 await _matchingRepository.RespondToCounterOfferAsync(requestId, false);
                 await _promotions.ReleaseUsageForRequestAsync(requestId); // kupon geri
                 _realtime.ToDrivers("pending_changed");
@@ -189,6 +195,7 @@ public partial class MatchingController
                 DriverID = offerDriverId,
                 TripID = result.TripId,
                 EstimatedCost = countered.EstimatedCost,
+                CurrencyCode = countered.CurrencyCode,
                 RequestTime = countered.RequestTime,
                 AcceptedTime = DateTime.UtcNow,
                 Message = "Teklif kabul edildi."

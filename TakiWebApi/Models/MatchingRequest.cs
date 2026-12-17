@@ -68,6 +68,10 @@ public class MatchingRequest
 
     public double? MaxDistance { get; set; } // km from pickup
 
+    // İstenen araç sınıfı (economy/comfort/premium) ve ücretin para birimi (Migrations/017).
+    public string VehicleClass { get; set; } = "economy";
+    public string CurrencyCode { get; set; } = "TRY";
+
     // Audit fields
     public int? CreatedBy { get; set; }
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;

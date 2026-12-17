@@ -43,6 +43,7 @@ public partial class MatchingController
                 Status = request.Status,
                 DriverID = request.DriverID,
                 EstimatedCost = request.EstimatedCost,
+                CurrencyCode = request.CurrencyCode,
                 Distance = request.EstimatedDistance,
                 RequestTime = request.RequestTime,
                 AcceptedTime = request.AcceptedTime,

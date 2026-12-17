@@ -84,12 +84,12 @@ public partial class MatchingRepository
     public async Task<IEnumerable<MatchingRequest>> GetPendingRequestsForDriverAsync(int driverId)
     {
         var requests = new List<MatchingRequest>();
-        const string sql = @"
+        var sql = @"
             SELECT mr.MatchingRequestID, mr.PassengerID, mr.DriverID, mr.PickupAddress, mr.DropoffAddress,
                    mr.PickupLatitude, mr.PickupLongitude, mr.DropoffLatitude, mr.DropoffLongitude,
                    mr.EstimatedCost, mr.EstimatedDistance, mr.EstimatedDuration, mr.Status, mr.RequestTime,
                    mr.AcceptedTime, mr.ExpiryTime, mr.Notes, mr.MaxWaitTime, mr.MinRating, mr.MaxDistance,
-                   mr.CreatedBy, mr.CreatedDate, mr.UpdatedBy, mr.UpdatedDate, mr.DeletedBy, mr.DeletedDate, mr.IsDeleted
+                   mr.CreatedBy, mr.CreatedDate, mr.UpdatedBy, mr.UpdatedDate, mr.DeletedBy, mr.DeletedDate, mr.IsDeleted, mr.VehicleClass, mr.CurrencyCode
             FROM MatchingRequests mr
             CROSS JOIN (SELECT TOP 1 Latitude, Longitude FROM DriverLocations WHERE DriverID = @DriverId) dl
             WHERE mr.Status = @Pending AND mr.IsDeleted = 0
@@ -97,6 +97,9 @@ public partial class MatchingRepository
               AND NOT EXISTS (SELECT 1 FROM MatchingRejections x
                               WHERE x.MatchingRequestID = mr.MatchingRequestID AND x.DriverID = @DriverId)
               AND dl.Latitude BETWEEN -90 AND 90 AND dl.Longitude BETWEEN -180 AND 180
+              -- Araç sınıfı: sürücü talebin sınıfında ya da üstünde (Migrations/017).
+              AND EXISTS (SELECT 1 FROM Drivers d WHERE d.DriverID = @DriverId
+                          AND " + ClassRankSql("d.VehicleClass") + " >= " + ClassRankSql("ISNULL(mr.VehicleClass, 'economy')") + @")
               AND geography::Point(dl.Latitude, dl.Longitude, 4326)
                     .STDistance(geography::Point(mr.PickupLatitude, mr.PickupLongitude, 4326))
                   <= ISNULL(mr.MaxDistance, 10.0) * 1000.0

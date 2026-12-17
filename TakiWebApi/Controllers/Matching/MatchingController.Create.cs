@@ -53,7 +53,9 @@ public partial class MatchingController
 
         var parts = new List<string>();
         if (result.EstimatedCost is decimal cost && cost > 0)
-            parts.Add("₺" + Math.Round(cost).ToString("N0", tr));
+            parts.Add(result.CurrencyCode is null or "TRY"
+                ? "₺" + Math.Round(cost).ToString("N0", tr)
+                : Math.Round(cost).ToString("N0", tr) + " " + result.CurrencyCode);
         if (result.Distance is double toPickup && toPickup > 0)
             parts.Add($"Sana {toPickup.ToString("0.0", tr)} km");
         if (tripKm > 0)
@@ -159,10 +161,10 @@ public partial class MatchingController
             var route = await _matchingRepository.EstimateRouteAsync(request);
             var tripDistance = route.DistanceKm;
             var estimatedDuration = route.DurationMinutes;
-            var calculatedCost = await _matchingRepository.CalculateEstimatedCostAsync(tripDistance, estimatedDuration, request.VehicleType,
+            var quote = await _matchingRepository.FareQuoteAsync(tripDistance, request.VehicleType,
                 request.PickupLatitude, request.PickupLongitude);
             var isCustomOffer = request.OfferedFare.HasValue && request.OfferedFare.Value > 0;
-            var estimatedCost = isCustomOffer ? request.OfferedFare!.Value : calculatedCost;
+            var estimatedCost = isCustomOffer ? request.OfferedFare!.Value : quote.Amount;
 
             var matchingRequest = new MatchingRequest
             {
@@ -181,7 +183,9 @@ public partial class MatchingController
                 MaxDistance = request.MaxDistance,
                 Notes = request.Notes,
                 Status = MatchingStatus.Pending,
-                ExpiryTime = DateTime.UtcNow.AddMinutes(request.MaxWaitTime ?? 15)
+                ExpiryTime = DateTime.UtcNow.AddMinutes(request.MaxWaitTime ?? 15),
+                VehicleClass = MatchingRepository.VehicleClassOf(request.VehicleType),
+                CurrencyCode = quote.Currency,
             };
 
             var createdRequest = await _matchingRepository.CreateMatchingRequestAsync(matchingRequest);
@@ -192,6 +196,7 @@ public partial class MatchingController
                 MatchingRequestID = createdRequest.MatchingRequestID,
                 Status = MatchingStatus.Pending,
                 EstimatedCost = estimatedCost,
+                CurrencyCode = quote.Currency,
                 Distance = tripDistance,
                 RequestTime = createdRequest.RequestTime,
                 Message = "Eşleştirme talebi başarıyla oluşturuldu."
