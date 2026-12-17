@@ -11,7 +11,9 @@ namespace TakiWebApi.Data
         Task UpdateWalletBalanceAsync(int walletId, decimal newBalance, decimal totalIn, decimal totalOut);
         Task<Wallet> CreateWalletAsync(int userId);
         /// Yolculuk ücretini cüzdandan bir kez düşer (tek SQL işlemi; TripID tekil indeksi korur).
-        Task<TripChargeResult> ChargeTripOnceAsync(int userId, int tripId, decimal amount);
+        /// type: "TripPayment" (yolculuk ücreti) ya da "CancellationFee" (iptal/gelmeme ücreti);
+        /// ikisi de yolculuk başına bir kez (Migrations/014, 016 tekil indeksleri).
+        Task<TripChargeResult> ChargeTripOnceAsync(int userId, int tripId, decimal amount, string type = "TripPayment");
     }
 
     public enum TripChargeResult

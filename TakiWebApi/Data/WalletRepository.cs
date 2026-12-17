@@ -94,7 +94,7 @@ namespace TakiWebApi.Data
             return new Wallet { WalletID = walletId, UserID = userId, Balance = 0, TotalIn = 0, TotalOut = 0, LastUpdated = DateTime.Now };
         }
 
-        public async Task<TripChargeResult> ChargeTripOnceAsync(int userId, int tripId, decimal amount)
+        public async Task<TripChargeResult> ChargeTripOnceAsync(int userId, int tripId, decimal amount, string type = "TripPayment")
         {
             // Kilitli kontrol + koşullu bakiye düşümü + hareket kaydı aynı işlemde. Aynı yolculuk
             // için hareket varsa (eşzamanlı çağrı dahil) tekrar çekilmez.
@@ -102,7 +102,7 @@ namespace TakiWebApi.Data
 SET XACT_ABORT ON;
 BEGIN TRAN;
 IF EXISTS (SELECT 1 FROM WalletTransactions WITH (UPDLOCK, HOLDLOCK)
-           WHERE TripID = @TripID AND TransactionType = 'TripPayment')
+           WHERE TripID = @TripID AND TransactionType = @Type)
 BEGIN
     COMMIT; SELECT 1; RETURN;
 END
@@ -117,7 +117,7 @@ BEGIN
     COMMIT; SELECT 2; RETURN;
 END
 INSERT INTO WalletTransactions (WalletID, UserID, TripID, TransactionType, Amount, Description, TransactionDate)
-VALUES (@W, @UserID, @TripID, 'TripPayment', -@Amount, @Description, GETDATE());
+VALUES (@W, @UserID, @TripID, @Type, -@Amount, @Description, GETDATE());
 COMMIT;
 SELECT 0;";
             using var connection = new SqlConnection(_connectionString);
@@ -127,7 +127,9 @@ SELECT 0;";
             command.Parameters.Add("@Amount", SqlDbType.Decimal).Value = amount;
             command.Parameters["@Amount"].Precision = 18;
             command.Parameters["@Amount"].Scale = 2;
-            command.Parameters.AddWithValue("@Description", $"Yolculuk ödemesi (#{tripId})");
+            command.Parameters.AddWithValue("@Type", type);
+            command.Parameters.AddWithValue("@Description",
+                type == "TripPayment" ? $"Yolculuk ödemesi (#{tripId})" : $"İptal ücreti (#{tripId})");
             await connection.OpenAsync();
             try
             {

@@ -20,24 +20,19 @@ public class TripsController : ControllerBase
     private readonly IPushNotificationService _push;
     private readonly IRealtimeNotifier _realtime;
 
-    // --- Gelir modeli anahtarı ---
-    // true  = ücretin TAMAMI bize kalır (sürücü hakedişi 0 yazılır — sabit
-    //         maaşlı / şirket filosu modeli).
-    // false = biz aracılık ücretimizi (komisyon) alırız, kalanı sürücüye
-    //         hakediş olarak yazarız (klasik Uber/Bolt modeli).
-    // Değiştirip yeniden deploy etmek yeterli — DB şeması gerekmiyor.
-    public const bool PlatformTakesFullFare = false;
-    // Komisyon oranı: yolculuk kabul edilirken panelde ülkeye göre yayımlanan
-    // CommissionRules'tan yolculuğa yazılır (Services/ServiceAreaService.cs, Migrations/013).
+    // Gelir modeli anahtarı ve hakediş: Services/TripSettlementService.cs. Komisyon oranı
+    // yolculuk kabul edilirken panelde ülkeye göre yayımlanan CommissionRules'tan yolculuğa yazılır.
     private readonly IServiceAreaService _area;
+    private readonly ITripSettlementService _settlement;
     private readonly ILogger<TripsController> _logger;
 
     public TripsController(ITripRepository tripRepository, IJwtService jwtService,
         IWalletRepository walletRepository, IDriverEarningRepository driverEarningRepository,
         IPushNotificationService push, IRealtimeNotifier realtime, IServiceAreaService area,
-        ILogger<TripsController> logger)
+        ITripSettlementService settlement, ILogger<TripsController> logger)
     {
         _area = area;
+        _settlement = settlement;
         _logger = logger;
         _push = push;
         _realtime = realtime;
@@ -276,6 +271,11 @@ public class TripsController : ControllerBase
         {
             await matching.SetDriverAvailabilityAsync(driverId, true);
         }
+        // Gelmeme ücreti: cüzdan ödemeliyse bir kez tahsil, sürücüye (100 - platform payı)%.
+        if (fee > 0)
+        {
+            await _settlement.SettleCancellationFeeAsync(tripId, fee, terms.PlatformSharePercent);
+        }
         if (trip?.PassengerID is int passengerId)
         {
             _push.Notify(passengerId, "user", "Yolculuk iptal edildi",
@@ -483,62 +483,18 @@ public class TripsController : ControllerBase
             var charge = await _walletRepository.ChargeTripOnceAsync(passengerId, tripId, fare);
             walletCharged = charge != TripChargeResult.InsufficientBalance;
             walletShort = charge == TripChargeResult.InsufficientBalance;
+            if (walletShort)
+            {
+                // Bakiye yetmedi: ücret sürücüye nakit ödenir. Yolculuk nakde çevrilir ki sürücü
+                // hakedişi (nakit tahsilattan) ve kayıtlar tutarlı olsun.
+                await _tripRepository.SetPaymentMethodAsync(tripId, "cash");
+                method = "cash";
+            }
         }
 
-        // Sürücü hakedişi — gelir modeline göre (PlatformTakesFullFare). Oran kabulde
-        // yolculuğa yazılan kuraldan; okunamazsa hakediş YAZILMAZ (brüt tutar hakediş
-        // sayılmaz), earningPending döner ve sonraki onay/tamamlama denemesinde yeniden denenir.
-        decimal? driverEarning = 0m;
-        decimal? platformCommission = fare;
-        var earningPending = false;
-        // Hakediş zaten yazılmışsa (tekrar onay/tamamlama) kayıtlı tutarlar döner, yeniden hesaplanmaz.
-        var stored = await _driverEarningRepository.GetAmountForTripAsync(tripId);
-        if (stored is decimal storedEarning)
-        {
-            driverEarning = storedEarning;
-            platformCommission = fare - storedEarning;
-        }
-        else if (trip?.DriverID is int driverId && fare > 0)
-        {
-            decimal ratePercent;
-            try
-            {
-                ratePercent = await _area.TripRateAsync(tripId);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Yolculuk {TripId} komisyon oranı okunamadı; hakediş bekletiliyor.", tripId);
-                ratePercent = -1m;
-            }
-            if (ratePercent < 0m)
-            {
-                earningPending = true;
-                driverEarning = null;
-                platformCommission = null;
-            }
-            else
-            {
-                var earning = PlatformTakesFullFare ? 0m : Math.Round(fare * (1 - ratePercent / 100m), 2);
-                var commission = fare - earning;
-                await _area.SetTripCommissionAsync(tripId, commission);
-                try
-                {
-                    await _driverEarningRepository.CreateAsync(new DriverEarning
-                    {
-                        DriverID = driverId,
-                        TripID = tripId,
-                        Amount = earning,
-                        EarnedAt = DateTime.UtcNow,
-                    });
-                }
-                catch (SqlException ex) when (ex.Number is 2601 or 2627)
-                {
-                    // Eşzamanlı çağrı hakedişi az önce yazdı (UX_DriverEarnings_Trip); tutar aynı.
-                }
-                driverEarning = earning;
-                platformCommission = commission;
-            }
-        }
+        // Sürücü hakedişi (Services/TripSettlementService): yazılmışsa kayıtlı tutar döner; oran
+        // okunamazsa bekletilir ve arka planda (PendingEarningsWorker) yeniden denenir.
+        var earning = await _settlement.SettleEarningAsync(tripId, trip?.DriverID, fare);
 
         return new
         {
@@ -547,10 +503,10 @@ public class TripsController : ControllerBase
             paymentMethod = method,
             walletCharged,
             walletShort,
-            platformTakesFullFare = PlatformTakesFullFare,
-            driverEarning,
-            platformCommission,
-            earningPending
+            platformTakesFullFare = TripSettlementService.PlatformTakesFullFare,
+            driverEarning = earning.DriverEarning,
+            platformCommission = earning.PlatformCommission,
+            earningPending = earning.Pending
         };
     }
 }

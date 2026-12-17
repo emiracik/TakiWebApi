@@ -23,7 +23,13 @@ public partial class MatchingController
             {
                 return Forbid();
             }
-            var requests = await _matchingRepository.GetPendingMatchingRequestsAsync();
+            // Sürücüye yalnızca yakınındaki, süresi dolmamış ve reddetmediği talepler (madde 5);
+            // yönetici tümünü görür.
+            var requests = User.IsAdmin()
+                ? await _matchingRepository.GetPendingMatchingRequestsAsync()
+                : User.IsAnyDriver() && User.CallerId() is int driverId
+                    ? await _matchingRepository.GetPendingRequestsForDriverAsync(driverId)
+                    : Enumerable.Empty<MatchingRequest>();
             return Ok(requests);
         }
         catch (Exception ex)

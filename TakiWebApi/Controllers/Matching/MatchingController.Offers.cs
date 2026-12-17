@@ -160,6 +160,7 @@ public partial class MatchingController
             {
                 // Sürücü bu arada başka yolculuğa geçti: teklif düşer, yolcu yeniden çağırabilir.
                 await _matchingRepository.RespondToCounterOfferAsync(requestId, false);
+                await _promotions.ReleaseUsageForRequestAsync(requestId); // kupon geri
                 _realtime.ToDrivers("pending_changed");
                 return Ok(new MatchingResponse
                 {
@@ -215,6 +216,10 @@ public partial class MatchingController
             }
             var countered = await _matchingRepository.GetMatchingRequestByIdAsync(requestId);
             var response = await _matchingRepository.RespondToCounterOfferAsync(requestId, false);
+            if (response.Status == MatchingStatus.Cancelled)
+            {
+                await _promotions.ReleaseUsageForRequestAsync(requestId); // yolculuk olmadı: kupon geri
+            }
             if (countered?.DriverID is int offerDriverId)
             {
                 _push.Notify(offerDriverId, "driver", "Teklifiniz reddedildi", "Yolcu karşı teklifinizi kabul etmedi.",
@@ -261,6 +266,11 @@ public partial class MatchingController
     {
         try
         {
+            if (!User.IsDriver(driverId) && !User.IsAdmin())
+            {
+                return Forbid();
+            }
+            // Red yalnızca bu sürücünün listesinden düşürür (Migrations/016).
             var response = await _matchingRepository.RejectMatchingRequestAsync(driverId, requestId);
             return Ok(response);
         }

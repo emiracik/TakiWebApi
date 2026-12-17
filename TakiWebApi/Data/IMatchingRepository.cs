@@ -28,6 +28,9 @@ public interface IMatchingRepository
     Task<MatchingResponse> AcceptMatchingRequestAsync(int driverId, int requestId);
     
     Task<MatchingResponse> RejectMatchingRequestAsync(int driverId, int requestId);
+    // Sürücüye görünen bekleyen talepler (yakın, süresi dolmamış, reddetmediği) ve süre dolumu.
+    Task<IEnumerable<MatchingRequest>> GetPendingRequestsForDriverAsync(int driverId);
+    Task<bool> ExpireIfDueAsync(int requestId);
     
     Task<MatchingResponse> CancelMatchingRequestAsync(int requestId);
 
@@ -46,7 +49,8 @@ public interface IMatchingRepository
     Task<MatchingResponse> RespondToCounterOfferAsync(int requestId, bool accept);
 
     // Utility Operations
-    Task<decimal> CalculateEstimatedCostAsync(double distanceKm, double durationMinutes, string? vehicleType = null);
+    Task<decimal> CalculateEstimatedCostAsync(double distanceKm, double durationMinutes, string? vehicleType = null,
+        double? pickupLatitude = null, double? pickupLongitude = null);
     Task<double> CalculateDistanceAsync(double lat1, double lng1, double lat2, double lng2);
     Task<TakiWebApi.Services.RouteEstimate> EstimateRouteAsync(CreateMatchingRequest request);
     Task<int> EstimateArrivalTimeAsync(double distanceKm, double avgSpeed = 30.0);

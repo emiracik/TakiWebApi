@@ -50,28 +50,86 @@ public partial class MatchingRepository
 
     public async Task<MatchingResponse> RejectMatchingRequestAsync(int driverId, int requestId)
     {
+        // Red yalnızca bu sürücü için (Migrations/016): talep diğer sürücülere açık kalır,
+        // yolcu "reddedildi" görmez; süre dolunca Expired olur.
         const string sql = @"
-            UPDATE MatchingRequests 
-            SET Status = @Status, UpdatedDate = @UpdatedDate
-            WHERE MatchingRequestID = @RequestId AND Status = @PendingStatus";
+            IF EXISTS (SELECT 1 FROM MatchingRequests WHERE MatchingRequestID = @RequestId AND Status = @PendingStatus)
+               AND NOT EXISTS (SELECT 1 FROM MatchingRejections WHERE MatchingRequestID = @RequestId AND DriverID = @DriverId)
+                INSERT INTO MatchingRejections (MatchingRequestID, DriverID) VALUES (@RequestId, @DriverId);
+            SELECT @@ROWCOUNT;";
 
         using var connection = new SqlConnection(_connectionString);
         using var command = new SqlCommand(sql, connection);
-
-        command.Parameters.AddWithValue("@Status", (int)MatchingStatus.Rejected);
-        command.Parameters.AddWithValue("@UpdatedDate", DateTime.UtcNow);
         command.Parameters.AddWithValue("@RequestId", requestId);
+        command.Parameters.AddWithValue("@DriverId", driverId);
         command.Parameters.AddWithValue("@PendingStatus", (int)MatchingStatus.Pending);
 
         await connection.OpenAsync();
-        var rowsAffected = await command.ExecuteNonQueryAsync();
+        var rowsAffected = Convert.ToInt32(await command.ExecuteScalarAsync());
 
         return new MatchingResponse
         {
             MatchingRequestID = requestId,
-            Status = rowsAffected > 0 ? MatchingStatus.Rejected : MatchingStatus.Pending,
-            Message = rowsAffected > 0 ? "Talep reddedildi." : "Talep reddedilemedi."
+            Status = MatchingStatus.Rejected,
+            Message = rowsAffected > 0 ? "Talep reddedildi." : "Talep zaten listende değil."
         };
+    }
+
+    /// <summary>
+    /// Sürücünün görebileceği bekleyen talepler: süresi dolmamış, alış noktası sürücünün son
+    /// konumuna talebin yarıçapı (MaxDistance, yoksa 10 km) içinde ve bu sürücünün reddetmediği
+    /// (Eren 14 Aralık, madde 5 — eskiden tüm sistemdeki bekleyen talepler, süresi dolanlar dahil).
+    /// Sürücünün konumu yoksa boş liste.
+    /// </summary>
+    public async Task<IEnumerable<MatchingRequest>> GetPendingRequestsForDriverAsync(int driverId)
+    {
+        var requests = new List<MatchingRequest>();
+        const string sql = @"
+            SELECT mr.MatchingRequestID, mr.PassengerID, mr.DriverID, mr.PickupAddress, mr.DropoffAddress,
+                   mr.PickupLatitude, mr.PickupLongitude, mr.DropoffLatitude, mr.DropoffLongitude,
+                   mr.EstimatedCost, mr.EstimatedDistance, mr.EstimatedDuration, mr.Status, mr.RequestTime,
+                   mr.AcceptedTime, mr.ExpiryTime, mr.Notes, mr.MaxWaitTime, mr.MinRating, mr.MaxDistance,
+                   mr.CreatedBy, mr.CreatedDate, mr.UpdatedBy, mr.UpdatedDate, mr.DeletedBy, mr.DeletedDate, mr.IsDeleted
+            FROM MatchingRequests mr
+            CROSS JOIN (SELECT TOP 1 Latitude, Longitude FROM DriverLocations WHERE DriverID = @DriverId) dl
+            WHERE mr.Status = @Pending AND mr.IsDeleted = 0
+              AND (mr.ExpiryTime IS NULL OR mr.ExpiryTime > SYSUTCDATETIME())
+              AND NOT EXISTS (SELECT 1 FROM MatchingRejections x
+                              WHERE x.MatchingRequestID = mr.MatchingRequestID AND x.DriverID = @DriverId)
+              AND dl.Latitude BETWEEN -90 AND 90 AND dl.Longitude BETWEEN -180 AND 180
+              AND geography::Point(dl.Latitude, dl.Longitude, 4326)
+                    .STDistance(geography::Point(mr.PickupLatitude, mr.PickupLongitude, 4326))
+                  <= ISNULL(mr.MaxDistance, 10.0) * 1000.0
+            ORDER BY mr.RequestTime ASC";
+
+        using var connection = new SqlConnection(_connectionString);
+        using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@DriverId", driverId);
+        command.Parameters.AddWithValue("@Pending", (int)MatchingStatus.Pending);
+
+        await connection.OpenAsync();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            requests.Add(MapMatchingRequestFromReader(reader));
+        }
+        return requests;
+    }
+
+    /// Bekleyen talebin süresi dolduysa Expired yapar; yaptıysa true.
+    public async Task<bool> ExpireIfDueAsync(int requestId)
+    {
+        const string sql = @"
+            UPDATE MatchingRequests SET Status = @Expired, UpdatedDate = SYSUTCDATETIME()
+            WHERE MatchingRequestID = @RequestId AND Status = @Pending
+              AND ExpiryTime IS NOT NULL AND ExpiryTime <= SYSUTCDATETIME()";
+        using var connection = new SqlConnection(_connectionString);
+        using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@Expired", (int)MatchingStatus.Expired);
+        command.Parameters.AddWithValue("@Pending", (int)MatchingStatus.Pending);
+        command.Parameters.AddWithValue("@RequestId", requestId);
+        await connection.OpenAsync();
+        return await command.ExecuteNonQueryAsync() > 0;
     }
 
     public async Task SetCancellationInfoAsync(int requestId, string? reason, decimal? fee)

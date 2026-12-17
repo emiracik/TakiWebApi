@@ -19,6 +19,10 @@ public interface IPromotionRepository
 
     /// <summary>Tek kullanımlık, yalnızca <paramref name="userId"/> için geçerli sabit tutarlı kupon; (id, kod) döner.</summary>
     Task<(int Id, string Code)> CreatePersonalCouponAsync(int userId, decimal amount, int validDays, string title, string? description);
+
+    /// <summary>Talep yolculuğa dönüşmeden bittiyse (süresi doldu / iptal / teklif reddedildi)
+    /// o talepte kullanılan kupon yolcuya geri verilir: kullanım silinir, sayaç azalır.</summary>
+    Task<bool> ReleaseUsageForRequestAsync(int matchingRequestId);
 }
 
 public class PromotionRepository : IPromotionRepository
@@ -99,6 +103,25 @@ public class PromotionRepository : IPromotionRepository
         {
             return false; // eşzamanlı ikinci kullanım (unique index)
         }
+    }
+
+    public async Task<bool> ReleaseUsageForRequestAsync(int matchingRequestId)
+    {
+        const string sql = @"
+            SET XACT_ABORT ON;
+            BEGIN TRAN;
+            DECLARE @released TABLE (PromotionID int);
+            DELETE FROM PromotionUsages OUTPUT deleted.PromotionID INTO @released
+            WHERE MatchingRequestID = @M;
+            UPDATE p SET UsedCount = CASE WHEN p.UsedCount > 0 THEN p.UsedCount - 1 ELSE 0 END
+            FROM Promotions p JOIN @released r ON r.PromotionID = p.PromotionID;
+            COMMIT;
+            SELECT COUNT(*) FROM @released;";
+        using var connection = new SqlConnection(_connectionString);
+        using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@M", matchingRequestId);
+        await connection.OpenAsync();
+        return Convert.ToInt32(await command.ExecuteScalarAsync()) > 0;
     }
 
     public async Task<(int Id, string Code)> CreatePersonalCouponAsync(int userId, decimal amount, int validDays,

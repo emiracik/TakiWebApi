@@ -30,6 +30,12 @@ public partial class MatchingController
             {
                 return Forbid();
             }
+            // Süresi dolan bekleyen talep Expired olur: yolcu "süresi doldu" görür, sürücü listesinden düşer.
+            if (request.Status == MatchingStatus.Pending && await _matchingRepository.ExpireIfDueAsync(requestId))
+            {
+                request.Status = MatchingStatus.Expired;
+                await _promotions.ReleaseUsageForRequestAsync(requestId); // yolculuk olmadı: kupon geri
+            }
 
             var response = new MatchingResponse
             {
@@ -130,12 +136,14 @@ public partial class MatchingController
             // göndermediyse ücret onaysız yazılmaz: 409 + güncel koşullar döner, yolcu yeniden onaylar.
             decimal? fee = null;
             string? feeCurrency = null;
+            decimal feePlatformShare = 0m;
             if (before is { Status: MatchingStatus.Accepted, DriverID: int } && User.IsPassenger(before.PassengerID))
             {
                 var terms = await Area.CancellationTermsAsync(
                     before.PickupLatitude, before.PickupLongitude, ServiceAreaService.PassengerCancel);
                 fee = CancellationFeeNow(before, terms);
                 feeCurrency = terms.CurrencyCode;
+                feePlatformShare = terms.PlatformSharePercent;
                 if ((fee ?? 0m) != (expectedFee ?? 0m))
                 {
                     return Conflict(new
@@ -181,6 +189,14 @@ public partial class MatchingController
 
                 var cleanReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim()[..Math.Min(reason.Trim().Length, 200)];
                 await _matchingRepository.SetCancellationInfoAsync(requestId, cleanReason, fee);
+                // Yolculuk gerçekleşmedi: bu talepte kullanılan kupon yolcuya geri verilir.
+                await _promotions.ReleaseUsageForRequestAsync(requestId);
+                // İptal ücreti: cüzdan ödemeliyse bir kez tahsil, sürücüye (100 - platform payı)%.
+                if (fee is decimal due && due > 0 && await _tripRepository.GetTripIdForRequestAsync(requestId) is int feeTripId)
+                {
+                    await HttpContext.RequestServices.GetRequiredService<ITripSettlementService>()
+                        .SettleCancellationFeeAsync(feeTripId, due, feePlatformShare);
+                }
                 if (before != null && !User.IsPassenger(before.PassengerID))
                 {
                     _realtime.Send(before.PassengerID, "user", "request_cancelled",

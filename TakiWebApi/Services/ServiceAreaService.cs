@@ -43,7 +43,9 @@ public record CommissionRule(long? RuleId, decimal RatePercent);
 
 /// <param name="WaitSeconds">İptalde: kabulden sonra ücretsiz süre. Gelmemede: kapıya varıştan sonra asgari bekleme.</param>
 /// <param name="CurrencyCode">null: kural yok (ücret 0).</param>
-public record CancellationTerms(long? RuleId, int WaitSeconds, decimal Fee, string? CurrencyCode);
+// PlatformSharePercent: iptal/gelmeme ücretinin platforma kalan yüzdesi; kalanı sürücünün hakedişi.
+public record CancellationTerms(long? RuleId, int WaitSeconds, decimal Fee, string? CurrencyCode,
+    decimal PlatformSharePercent = 0m);
 
 public class ServiceAreaService : IServiceAreaService
 {
@@ -178,7 +180,7 @@ public class ServiceAreaService : IServiceAreaService
         await using var c = new SqlConnection(_cs);
         await c.OpenAsync();
         await using var cmd = new SqlCommand(
-            "SELECT TOP 1 r.CancellationRuleId, r.WaitSeconds, r.FeeAmount, r.CurrencyCode FROM dbo.CancellationRules r " +
+            "SELECT TOP 1 r.CancellationRuleId, r.WaitSeconds, r.FeeAmount, r.CurrencyCode, r.PlatformSharePercent FROM dbo.CancellationRules r " +
             $"WHERE r.CountryId = ({ZoneSql}) AND r.EventType = @E AND r.Status = 'Published' " +
             "AND r.ValidFromUtc <= SYSUTCDATETIME() AND (r.ValidToUtc IS NULL OR r.ValidToUtc > SYSUTCDATETIME()) " +
             "ORDER BY r.ValidFromUtc DESC, r.Version DESC", c);
@@ -186,7 +188,8 @@ public class ServiceAreaService : IServiceAreaService
         cmd.Parameters.AddWithValue("@E", eventType);
         await using var rd = await cmd.ExecuteReaderAsync();
         if (await rd.ReadAsync())
-            return new CancellationTerms(rd.GetInt64(0), rd.GetInt32(1), Math.Max(0m, rd.GetDecimal(2)), rd.GetString(3).Trim());
+            return new CancellationTerms(rd.GetInt64(0), rd.GetInt32(1), Math.Max(0m, rd.GetDecimal(2)), rd.GetString(3).Trim(),
+                Math.Clamp(rd.GetDecimal(4), 0m, 100m));
 
         var wait = eventType == PassengerNoShow ? DefaultNoShowWaitSeconds : DefaultCancelGraceSeconds;
         _logger.LogWarning("{Event} kuralı bulunamadı ({Lat}, {Lng}); ücret 0, bekleme {Wait} sn.", eventType, latitude, longitude, wait);

@@ -20,15 +20,60 @@ public partial class MatchingRepository
         };
     }
 
-    public async Task<decimal> CalculateEstimatedCostAsync(double distanceKm, double durationMinutes, string? vehicleType = null)
+    /// Araç sınıfı adı → panel FareTariffs.VehicleClass (economy / comfort / premium).
+    public static string VehicleClassOf(string? vehicleType) =>
+        (vehicleType ?? "").Trim().ToLowerInvariant() switch
+        {
+            "comfort" or "konfor" or "turkuaz" => "comfort",
+            "premium" or "vip" or "luxury" or "lux" or "siyah" => "premium",
+            _ => "economy",
+        };
+
+    public async Task<decimal> CalculateEstimatedCostAsync(double distanceKm, double durationMinutes, string? vehicleType = null,
+        double? pickupLatitude = null, double? pickupLongitude = null)
     {
-        // KM bazlı hesap: açılış + (km * km ücreti); minimum ücretin altına inmez.
-        var (opening, perKm, minimum) = GetFareRates(vehicleType);
+        // Tarife: alış noktasının bölgesinde bu sınıf için panelde yayımlanmış ve şu an geçerli tarife
+        // (madde 38); yoksa koddaki sabitler. KM bazlı: açılış + km × km ücreti, minimum altına inmez.
+        // Yuvarlama panelle aynı: 2 hane, yarım yukarı (AwayFromZero).
+        var rates = pickupLatitude is double lat && pickupLongitude is double lng
+            ? await PublishedTariffAsync(lat, lng, VehicleClassOf(vehicleType))
+            : null;
+        var (opening, perKm, minimum) = rates ?? GetFareRates(vehicleType);
         var totalCost = opening + ((decimal)distanceKm * perKm);
 
         if (totalCost < minimum) totalCost = minimum;
 
-        return await Task.FromResult(Math.Round(totalCost, 2));
+        return Math.Round(totalCost, 2, MidpointRounding.AwayFromZero);
+    }
+
+    // Noktayı kapsayan bölgelerden (yerel önce) bu sınıf için yayımlanmış, geçerli tarifesi olan ilki.
+    // Şimdilik yalnızca TRY tarifeleri: uygulama ücretleri ₺ gösteriyor; başka para birimindeki
+    // tarife (ör. AZN) uygulamada para birimi gösterimi gelene kadar sabitlere düşer.
+    private async Task<(decimal Opening, decimal PerKm, decimal Minimum)?> PublishedTariffAsync(double lat, double lng, string vehicleClass)
+    {
+        try
+        {
+            using var connection = new SqlConnection(_connectionString);
+            using var command = new SqlCommand(
+                "SELECT TOP 1 t.OpeningFare, t.PerKmRate, t.MinimumFare FROM FareTariffs t JOIN FareZones z ON z.ZoneId = t.ZoneId " +
+                "WHERE t.VehicleClass = @VC AND t.Status = 'Published' AND t.CurrencyCode = 'TRY' " +
+                "AND t.ValidFromUtc <= SYSUTCDATETIME() AND (t.ValidToUtc IS NULL OR t.ValidToUtc > SYSUTCDATETIME()) " +
+                "AND " + TakiWebApi.Services.ServiceAreaService.ZoneMatchSql + " " +
+                "ORDER BY " + TakiWebApi.Services.ServiceAreaService.ZoneOrderSql + ", t.ValidFromUtc DESC, t.Version DESC",
+                connection);
+            command.Parameters.AddWithValue("@VC", vehicleClass);
+            command.Parameters.AddWithValue("@Lat", lat);
+            command.Parameters.AddWithValue("@Lng", lng);
+            await connection.OpenAsync();
+            using var r = await command.ExecuteReaderAsync();
+            if (await r.ReadAsync())
+                return (r.GetDecimal(0), r.GetDecimal(1), r.GetDecimal(2));
+        }
+        catch (SqlException)
+        {
+            // Tarife okunamadı: sabitlerle devam (ücret önizlemesi ve çağrı durmasın).
+        }
+        return null;
     }
 
     /// <summary>Talebin alış → duraklar → varış rotası (ücret bu mesafeyle hesaplanır).</summary>

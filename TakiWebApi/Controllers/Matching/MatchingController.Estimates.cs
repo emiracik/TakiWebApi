@@ -37,7 +37,8 @@ public partial class MatchingController
         var fares = new Dictionary<string, decimal>();
         foreach (var type in new[] { "economy", "comfort", "premium" })
         {
-            fares[type] = await _matchingRepository.CalculateEstimatedCostAsync(route.DistanceKm, route.DurationMinutes, type);
+            fares[type] = await _matchingRepository.CalculateEstimatedCostAsync(route.DistanceKm, route.DurationMinutes, type,
+                req.PickupLatitude, req.PickupLongitude);
         }
         return Ok(new
         {

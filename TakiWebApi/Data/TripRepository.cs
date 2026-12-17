@@ -473,6 +473,16 @@ public class TripRepository : ITripRepository
         return rowsAffected > 0;
     }
 
+    public async Task<int?> GetTripIdForRequestAsync(int requestId)
+    {
+        using var connection = new SqlConnection(_connectionString);
+        using var command = new SqlCommand(
+            "SELECT TripID FROM MatchingRequests WHERE MatchingRequestID = @R", connection);
+        command.Parameters.AddWithValue("@R", requestId);
+        await connection.OpenAsync();
+        return await command.ExecuteScalarAsync() is int id ? id : null;
+    }
+
     public async Task<int?> GetMatchingRequestIdAsync(int tripId)
     {
         using var connection = new SqlConnection(_connectionString);

@@ -159,7 +159,8 @@ public partial class MatchingController
             var route = await _matchingRepository.EstimateRouteAsync(request);
             var tripDistance = route.DistanceKm;
             var estimatedDuration = route.DurationMinutes;
-            var calculatedCost = await _matchingRepository.CalculateEstimatedCostAsync(tripDistance, estimatedDuration, request.VehicleType);
+            var calculatedCost = await _matchingRepository.CalculateEstimatedCostAsync(tripDistance, estimatedDuration, request.VehicleType,
+                request.PickupLatitude, request.PickupLongitude);
             var isCustomOffer = request.OfferedFare.HasValue && request.OfferedFare.Value > 0;
             var estimatedCost = isCustomOffer ? request.OfferedFare!.Value : calculatedCost;
 

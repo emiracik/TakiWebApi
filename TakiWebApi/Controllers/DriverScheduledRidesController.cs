@@ -257,7 +257,8 @@ public class DriverScheduledRidesController : ControllerBase
             VehicleType = ride.VehicleType,
         });
         var cost = ride.EstimatedCost
-                   ?? await _matching.CalculateEstimatedCostAsync(route.DistanceKm, route.DurationMinutes, ride.VehicleType);
+                   ?? await _matching.CalculateEstimatedCostAsync(route.DistanceKm, route.DurationMinutes, ride.VehicleType,
+                       ride.PickupLatitude, ride.PickupLongitude);
 
         var request = await _matching.CreateMatchingRequestAsync(new MatchingRequest
         {

@@ -11,28 +11,38 @@ public partial class MatchingRepository
     {
         var nearbyDrivers = new List<NearbyDriverResponse>();
         
+        // Mesafe SQL'de hesaplanır ve önce yarıçap, sonra mesafe sıralaması uygulanır (eskiden
+        // önce puana göre ilk N sürücü alınıp mesafeye sonra bakılıyordu: yakındaki uygun araç
+        // listeden düşebiliyordu — Eren 14 Aralık, madde 5). Puanı olmayan yeni sürücü en az puan
+        // şartından muaftır (eskiden 0 sayılıp hiç eşleşmiyordu). Eşit mesafede yüksek puan önce.
         const string sql = @"
-            SELECT TOP (@MaxResults)
-                d.DriverID, d.FullName, d.PhoneNumber, d.VehiclePlate, d.VehicleModel, d.VehicleColor,
-                dl.Latitude, dl.Longitude, dl.IsAvailable,
-                COALESCE(AVG(CAST(dr.Rating as FLOAT)), 0) as AverageRating,
-                COUNT(dr.DriverRatingID) as TotalRatings
-            FROM Drivers d
-            INNER JOIN DriverLocations dl ON d.DriverID = dl.DriverID
-            LEFT JOIN DriverRatings dr ON d.DriverID = dr.DriverID AND dr.IsDeleted = 0
-            WHERE d.IsDeleted = 0 
-                AND dl.IsAvailable = 1 
-                AND dl.IsOnline = 1
-                AND dl.LocationTime > DATEADD(MINUTE, -30, GETUTCDATE())
-            GROUP BY d.DriverID, d.FullName, d.PhoneNumber, d.VehiclePlate, d.VehicleModel, 
-                     d.VehicleColor, dl.Latitude, dl.Longitude, dl.IsAvailable
-            HAVING (@MinRating IS NULL OR COALESCE(AVG(CAST(dr.Rating as FLOAT)), 0) >= @MinRating)
-            ORDER BY AverageRating DESC";
+            SELECT TOP (@MaxResults) * FROM (
+                SELECT d.DriverID, d.FullName, d.PhoneNumber, d.VehiclePlate, d.VehicleModel, d.VehicleColor,
+                    dl.Latitude, dl.Longitude, dl.IsAvailable,
+                    COALESCE(r.AverageRating, 0) AS AverageRating, COALESCE(r.TotalRatings, 0) AS TotalRatings,
+                    geography::Point(dl.Latitude, dl.Longitude, 4326)
+                        .STDistance(geography::Point(@Lat, @Lng, 4326)) / 1000.0 AS DistanceKm
+                FROM Drivers d
+                INNER JOIN DriverLocations dl ON d.DriverID = dl.DriverID
+                OUTER APPLY (SELECT AVG(CAST(dr.Rating AS FLOAT)) AS AverageRating, COUNT(*) AS TotalRatings
+                             FROM DriverRatings dr WHERE dr.DriverID = d.DriverID AND dr.IsDeleted = 0) r
+                WHERE d.IsDeleted = 0
+                    AND dl.IsAvailable = 1
+                    AND dl.IsOnline = 1
+                    AND dl.LocationTime > DATEADD(MINUTE, -30, GETUTCDATE())
+                    AND dl.Latitude BETWEEN -90 AND 90 AND dl.Longitude BETWEEN -180 AND 180
+            ) x
+            WHERE x.DistanceKm <= @Radius
+              AND (@MinRating IS NULL OR x.TotalRatings = 0 OR x.AverageRating >= @MinRating)
+            ORDER BY x.DistanceKm, x.AverageRating DESC";
 
         using var connection = new SqlConnection(_connectionString);
         using var command = new SqlCommand(sql, connection);
         command.Parameters.AddWithValue("@MaxResults", maxResults);
         command.Parameters.AddWithValue("@MinRating", (object?)minRating ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Lat", latitude);
+        command.Parameters.AddWithValue("@Lng", longitude);
+        command.Parameters.AddWithValue("@Radius", radiusKm);
 
         await connection.OpenAsync();
         using var reader = await command.ExecuteReaderAsync();
@@ -41,9 +51,8 @@ public partial class MatchingRepository
         {
             var driverLat = reader.GetDouble("Latitude");
             var driverLng = reader.GetDouble("Longitude");
-            var distance = await CalculateDistanceAsync(latitude, longitude, driverLat, driverLng);
+            var distance = reader.GetDouble("DistanceKm");
 
-            if (distance <= radiusKm)
             {
                 var estimatedArrival = await EstimateArrivalTimeAsync(distance);
                 
@@ -77,7 +86,8 @@ public partial class MatchingRepository
         var route = await EstimateRouteAsync(request);
         var tripDistance = route.DistanceKm;
         var estimatedDuration = route.DurationMinutes;
-        var calculatedCost = await CalculateEstimatedCostAsync(tripDistance, estimatedDuration, request.VehicleType);
+        var calculatedCost = await CalculateEstimatedCostAsync(tripDistance, estimatedDuration, request.VehicleType,
+            request.PickupLatitude, request.PickupLongitude);
 
         // Teklif sistemi: yolcu kendi ücretini önerdiyse (ör. "400 TL'ye götürür
         // müsün?"), hesaplanan tarife yerine bu tutar geçerli olur.
