@@ -15,7 +15,15 @@ public interface IRouteService
     /// ile tahmin döner (IsRoadDistance = false).
     /// </summary>
     Task<RouteEstimate> EstimateAsync(IReadOnlyList<RoutePoint> points);
+
+    /// <summary>
+    /// Noktaya en yakın araç yolu ve uzaklığı (metre). Rota servisine ulaşılamazsa null.
+    /// Deniz/göl/yolsuz alan seçimini ayırt etmek için (haritadan hedef seçimi).
+    /// </summary>
+    Task<NearestRoad?> NearestRoadAsync(double latitude, double longitude);
 }
+
+public record NearestRoad(double DistanceMeters, double Latitude, double Longitude);
 
 /// OSRM (Open Source Routing Machine) ile rota. Ayar:
 ///   "Routing": { "OsrmBaseUrl": "https://router.project-osrm.org", "TimeoutSeconds": 4 }
@@ -74,6 +82,30 @@ public class RouteService : IRouteService
         for (var i = 1; i < points.Count; i++) straight += Haversine(points[i - 1], points[i]);
         var estKm = Math.Round(straight * RoadFactor, 2);
         return new RouteEstimate(estKm, Math.Max(1, (int)Math.Ceiling(estKm / FallbackSpeedKmh * 60)), false);
+    }
+
+    public async Task<NearestRoad?> NearestRoadAsync(double latitude, double longitude)
+    {
+        try
+        {
+            var client = _http.CreateClient();
+            client.Timeout = _timeout;
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("VeloxTaxiApi/1.0");
+            var coord = $"{longitude.ToString("0.000000", CultureInfo.InvariantCulture)},{latitude.ToString("0.000000", CultureInfo.InvariantCulture)}";
+            using var response = await client.GetAsync($"{_baseUrl}/nearest/v1/driving/{coord}?number=1");
+            if (!response.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
+            var root = doc.RootElement;
+            if (root.GetProperty("code").GetString() != "Ok") return null;
+            var wp = root.GetProperty("waypoints")[0];
+            var loc = wp.GetProperty("location");
+            return new NearestRoad(wp.GetProperty("distance").GetDouble(), loc[1].GetDouble(), loc[0].GetDouble());
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
+        {
+            _logger.LogWarning(ex, "En yakın yol sorgulanamadı.");
+            return null;
+        }
     }
 
     private static double Haversine(RoutePoint a, RoutePoint b)

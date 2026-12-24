@@ -13,6 +13,10 @@ public class RefreshTokenRepository : IRefreshTokenRepository
     private static readonly TimeSpan Lifetime = TimeSpan.FromDays(30);
     private readonly string _connectionString;
 
+    // Yenileme yarışı toleransı: yenilemeyle değiştirilen token bu süre içinde tekrar gelirse
+    // tüm oturumlar kapatılmaz, yeni token verilir (bkz. RotateAsync).
+    private static readonly TimeSpan ReuseGrace = TimeSpan.FromMinutes(2);
+
     public RefreshTokenRepository(IConfiguration configuration)
     {
         _connectionString = configuration.GetConnectionString("SqlServerConnection")
@@ -37,8 +41,9 @@ public class RefreshTokenRepository : IRefreshTokenRepository
         using var transaction = connection.BeginTransaction();
 
         RefreshToken? record;
+        var rotatedNotLoggedOut = false;
         using (var select = new SqlCommand(@"
-            SELECT RefreshTokenID, TokenHash, SubjectId, SubjectType, ExpiresAt, RevokedAt
+            SELECT RefreshTokenID, TokenHash, SubjectId, SubjectType, ExpiresAt, RevokedAt, ReplacedByHash
             FROM RefreshTokens WITH (UPDLOCK, ROWLOCK)
             WHERE TokenHash = @Hash", connection, transaction))
         {
@@ -55,6 +60,7 @@ public class RefreshTokenRepository : IRefreshTokenRepository
                     RevokedAt = reader.IsDBNull(5) ? null : reader.GetDateTime(5)
                 }
                 : null;
+            rotatedNotLoggedOut = record != null && !reader.IsDBNull(6);
         }
 
         if (record == null)
@@ -65,6 +71,17 @@ public class RefreshTokenRepository : IRefreshTokenRepository
 
         if (record.RevokedAt != null)
         {
+            // Az önce YENİLEMEYLE değiştirilmiş (çıkışla değil) token kısa süre içinde tekrar
+            // geldiyse bu bir yarış: uygulama ile arka plan servisi aynı anda yeniledi, ya da
+            // yenileme cevabı zayıf bağlantıda kayboldu. Tüm oturumları kapatmak yerine yeni token
+            // verilir (Eren iş 46: "oturum çok kısa sürüyor"). Süre geçtiyse çalıntı sayılır.
+            var raceWindow = DateTime.UtcNow - record.RevokedAt.Value <= ReuseGrace;
+            if (rotatedNotLoggedOut && raceWindow && record.ExpiresAt > DateTime.UtcNow)
+            {
+                var retry = await InsertAsync(connection, transaction, record.SubjectId, record.SubjectType);
+                transaction.Commit();
+                return (record, retry);
+            }
             // Kullanılmış token yeniden geldi: token çalınmış olabilir.
             await RevokeAllAsync(connection, transaction, record.SubjectId, record.SubjectType);
             transaction.Commit();

@@ -19,6 +19,19 @@ public partial class MatchingController
             ? null
             : UnprocessableEntity(new { code = "out_of_service_area", message = ServiceAreaService.OutOfAreaMessage });
 
+    // Sürücü arama yarıçapı üst sınırı (km): panel SystemSettings 'Matching.MaxPickupKm', yoksa 10.
+    // Uygulama maxDistance olarak 15 gönderiyor (Apple'daki sürüm dahil); istek alanı değişmeden
+    // sunucuda kırpılır (Eren iş 48 ve 52). Talebe yazılan MaxDistance sürücü listesinde de kullanılır.
+    private const string MaxPickupKmKey = "Matching.MaxPickupKm";
+
+    private async Task ClampPickupRadiusAsync(CreateMatchingRequest request)
+    {
+        var max = (double)await HttpContext.RequestServices.GetRequiredService<ISystemSettings>()
+            .GetDecimalAsync(MaxPickupKmKey, 10m);
+        if (max <= 0) max = 10;
+        request.MaxDistance = Math.Min(request.MaxDistance is double d && d > 0 ? d : max, max);
+    }
+
     /// <summary>
     /// Sürücünün "yeni talep" bildirimi (yeni tasarım):
     /// başlık "Sultanahmet → Nişantaşı", gövde "₺460 · Sana 1,2 km · 8,1 km".
@@ -84,6 +97,7 @@ public partial class MatchingController
             {
                 return outOfArea;
             }
+            await ClampPickupRadiusAsync(request);
 
             _logger.LogInformation($"Finding best match for passenger {request.PassengerID}");
 
@@ -156,6 +170,7 @@ public partial class MatchingController
             {
                 return outOfArea;
             }
+            await ClampPickupRadiusAsync(request);
 
             // Gerçek yol mesafesi (duraklar dahil)
             var route = await _matchingRepository.EstimateRouteAsync(request);

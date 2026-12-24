@@ -56,6 +56,30 @@ public partial class MatchingController
     }
 
     /// <summary>
+    /// Haritadan seçilen nokta araçla ulaşılabilir mi: en yakın araç yolu 150 m'den uzaksa
+    /// (deniz, göl, yolsuz alan) reachable=false. Rota servisine ulaşılamazsa engellemez
+    /// (reachable=true, distanceMeters=null). Yeni uç; mevcut uçlar değişmedi (iş 52).
+    /// </summary>
+    [HttpGet("reachable")]
+    public async Task<IActionResult> Reachable([FromQuery, Required] double latitude, [FromQuery, Required] double longitude,
+        [FromServices] IRouteService routes)
+    {
+        const double maxMeters = 150;
+        var road = await routes.NearestRoadAsync(latitude, longitude);
+        if (road == null)
+        {
+            return Ok(new { reachable = true, distanceMeters = (double?)null, roadLatitude = (double?)null, roadLongitude = (double?)null });
+        }
+        return Ok(new
+        {
+            reachable = road.DistanceMeters <= maxMeters,
+            distanceMeters = (double?)Math.Round(road.DistanceMeters),
+            roadLatitude = (double?)road.Latitude,
+            roadLongitude = (double?)road.Longitude,
+        });
+    }
+
+    /// <summary>
     /// İki nokta arasındaki mesafeyi hesaplar
     /// </summary>
     [HttpGet("calculate-distance")]
