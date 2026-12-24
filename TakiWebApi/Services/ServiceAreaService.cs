@@ -36,7 +36,17 @@ public interface IServiceAreaService
     /// ülkesinde şu an geçerli Published CancellationRules. Önizleme ve işlem aynı fonksiyonu kullanır.
     /// Kural yoksa ücret 0 ve varsayılan bekleme (iptal 3 dk, gelmeme 5 dk), log.</summary>
     Task<CancellationTerms> CancellationTermsAsync(double latitude, double longitude, string eventType);
+
+    /// <summary>Noktayı kapsayan aktif bölge (çağrıdaki kuralla aynı, yerel önce); yoksa null.</summary>
+    Task<ZoneInfo?> ZoneAtAsync(double latitude, double longitude);
+
+    /// <summary>Mağaza inceleme hesabı gibi bölge kontrolünden muaf yolcu mu.</summary>
+    Task<bool> IsExemptAsync(int passengerId);
 }
+
+/// <param name="TariffCurrency">Ücret önizlemesinin kullanacağı yayımlı ekonomi tarifesinin para birimi;
+/// null: tarife yok, ücret sabit TRY ile hesaplanır.</param>
+public record ZoneInfo(int ZoneId, string Name, string CountryCode, string CountryCurrency, string? TariffCurrency);
 
 /// <param name="RuleId">null: bölge ya da yayımlı kural bulunamadı (oran 0).</param>
 public record CommissionRule(long? RuleId, decimal RatePercent);
@@ -196,7 +206,28 @@ public class ServiceAreaService : IServiceAreaService
         return new CancellationTerms(null, wait, 0m, null);
     }
 
-    private async Task<bool> IsExemptAsync(int passengerId)
+    public async Task<ZoneInfo?> ZoneAtAsync(double latitude, double longitude)
+    {
+        await using var c = new SqlConnection(_cs);
+        await c.OpenAsync();
+        // Tarife para birimi: MatchingRepository.PublishedTariffAsync ile aynı sıra (ekonomi sınıfı).
+        await using var cmd = new SqlCommand(
+            "SELECT TOP 1 z.ZoneId, z.Name, sc.CountryCode, sc.CurrencyCode, " +
+            "(SELECT TOP 1 t.CurrencyCode FROM dbo.FareTariffs t JOIN dbo.FareZones z2 ON z2.ZoneId = t.ZoneId " +
+            " WHERE t.VehicleClass = 'economy' AND t.Status = 'Published' " +
+            " AND t.ValidFromUtc <= SYSUTCDATETIME() AND (t.ValidToUtc IS NULL OR t.ValidToUtc > SYSUTCDATETIME()) " +
+            " AND " + ZoneMatchSql.Replace("z.", "z2.") + " " +
+            " ORDER BY " + ZoneOrderSql.Replace("z.", "z2.") + ", t.ValidFromUtc DESC, t.Version DESC) " +
+            "FROM dbo.FareZones z JOIN dbo.ServiceCountries sc ON sc.CountryId = z.CountryId WHERE " + ZoneMatchSql +
+            " ORDER BY " + ZoneOrderSql + ", z.ZoneId", c);
+        AddPoint(cmd, latitude, longitude);
+        await using var rd = await cmd.ExecuteReaderAsync();
+        if (!await rd.ReadAsync()) return null;
+        return new ZoneInfo(rd.GetInt32(0), rd.GetString(1), rd.GetString(2).Trim(), rd.GetString(3).Trim(),
+            rd.IsDBNull(4) ? null : rd.GetString(4).Trim());
+    }
+
+    public async Task<bool> IsExemptAsync(int passengerId)
     {
         var list = await _settings.GetAsync(KeyExempt);
         if (string.IsNullOrWhiteSpace(list)) return false;

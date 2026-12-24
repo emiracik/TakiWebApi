@@ -80,6 +80,55 @@ public partial class MatchingController
     }
 
     /// <summary>
+    /// Hizmet bölgesi bilgisi (Eren iş 53, 55, 56): alış noktası aktif bir bölgede mi, bölgenin
+    /// kimliği ve ücretlerin para birimi. Varış noktası verilirse aynı bölgede mi (sameZone).
+    /// Sürücü araması ya da talep başlatmaz; çağrıdaki kuralla (ZoneMatchSql + muafiyet) aynıdır.
+    /// Yeni uç; mevcut çağrı ve ücret uçları bölge bilgisi istemez (iş 52).
+    /// currencyCode: ücret önizlemesinin göstereceği para birimi (yayımlı tarife; yoksa TRY).
+    /// tariffMissing: bölgenin yerel para birimi TRY değil ama yayımlı tarife yok (ücret TRY sabitleriyle çıkar).
+    /// </summary>
+    [HttpGet("coverage")]
+    public async Task<IActionResult> Coverage([FromQuery, Required] double latitude, [FromQuery, Required] double longitude,
+        [FromQuery] double? dropoffLatitude = null, [FromQuery] double? dropoffLongitude = null)
+    {
+        try
+        {
+            var zone = await Area.ZoneAtAsync(latitude, longitude);
+            var exempt = zone == null && !User.IsAnyDriver() && User.CallerId() is int uid && await Area.IsExemptAsync(uid);
+            object? dropoff = null;
+            if (dropoffLatitude is double dLat && dropoffLongitude is double dLng)
+            {
+                var dz = await Area.ZoneAtAsync(dLat, dLng);
+                dropoff = new
+                {
+                    inService = dz != null,
+                    zoneId = dz?.ZoneId,
+                    zoneName = dz?.Name,
+                    // Muaf hesap bölge dışından çağırıyorsa hedef kısıtlanmaz.
+                    sameZone = zone == null ? exempt : dz?.ZoneId == zone.ZoneId,
+                };
+            }
+            return Ok(new
+            {
+                inService = zone != null || exempt,
+                zoneId = zone?.ZoneId,
+                zoneName = zone?.Name,
+                countryCode = zone?.CountryCode,
+                currencyCode = zone?.TariffCurrency ?? "TRY",
+                countryCurrency = zone?.CountryCurrency,
+                tariffMissing = zone != null && zone.TariffCurrency == null && zone.CountryCurrency != "TRY",
+                dropoff,
+            });
+        }
+        catch (Exception ex)
+        {
+            // Uygulama bu yanıtta kullanıcıyı engellemez (çağrıdaki kontrol yine çalışır).
+            _logger.LogError(ex, "Kapsama kontrolü başarısız ({Lat}, {Lng})", latitude, longitude);
+            return StatusCode(503, new { code = "coverage_unavailable" });
+        }
+    }
+
+    /// <summary>
     /// İki nokta arasındaki mesafeyi hesaplar
     /// </summary>
     [HttpGet("calculate-distance")]
