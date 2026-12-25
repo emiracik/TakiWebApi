@@ -57,6 +57,14 @@ public class ScheduledRidesController : ControllerBase
         ride.ScheduledTime = when;
         ride.PaymentMethod = pm;
         ride.Status = "Scheduled";
+        // Tahmini ücretin para birimi (iş 60): ücret önizlemesiyle aynı tarife (alış bölgesi + sınıf).
+        // İstemci göndermez; gönderirse yok sayılır.
+        ride.CurrencyCode = null;
+        if (ride.EstimatedCost != null)
+        {
+            var matching = HttpContext.RequestServices.GetRequiredService<IMatchingRepository>();
+            ride.CurrencyCode = (await matching.FareQuoteAsync(0, ride.VehicleType, ride.PickupLatitude, ride.PickupLongitude)).Currency;
+        }
         ride.ScheduledRideID = await _repo.CreateAsync(ride);
         return Ok(await _repo.GetByIdAsync(ride.ScheduledRideID));
     }

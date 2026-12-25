@@ -43,7 +43,7 @@ public class ScheduledRideRepository : IScheduledRideRepository
 
     private const string Columns = @"ScheduledRideID, UserID, PickupAddress, PickupLatitude, PickupLongitude,
         DropoffAddress, DropoffLatitude, DropoffLongitude, ScheduledTime, VehicleType, PaymentMethod,
-        EstimatedCost, Status, CreatedDate, AssignedDriverID, AssignedAt, StartedAt, MatchingRequestID,
+        EstimatedCost, CurrencyCode, Status, CreatedDate, AssignedDriverID, AssignedAt, StartedAt, MatchingRequestID,
         (SELECT d.FullName FROM Drivers d WHERE d.DriverID = ScheduledRides.AssignedDriverID) AS AssignedDriverName,
         (SELECT d.VehiclePlate FROM Drivers d WHERE d.DriverID = ScheduledRides.AssignedDriverID) AS AssignedVehiclePlate,
         (SELECT d.VehicleModel FROM Drivers d WHERE d.DriverID = ScheduledRides.AssignedDriverID) AS AssignedVehicleModel";
@@ -120,9 +120,9 @@ public class ScheduledRideRepository : IScheduledRideRepository
     {
         const string sql = @"
             INSERT INTO ScheduledRides (UserID, PickupAddress, PickupLatitude, PickupLongitude,
-                DropoffAddress, DropoffLatitude, DropoffLongitude, ScheduledTime, VehicleType, PaymentMethod, EstimatedCost)
+                DropoffAddress, DropoffLatitude, DropoffLongitude, ScheduledTime, VehicleType, PaymentMethod, EstimatedCost, CurrencyCode)
             VALUES (@UserID, @PickupAddress, @PickupLatitude, @PickupLongitude,
-                @DropoffAddress, @DropoffLatitude, @DropoffLongitude, @ScheduledTime, @VehicleType, @PaymentMethod, @EstimatedCost);
+                @DropoffAddress, @DropoffLatitude, @DropoffLongitude, @ScheduledTime, @VehicleType, @PaymentMethod, @EstimatedCost, @CurrencyCode);
             SELECT CAST(SCOPE_IDENTITY() AS int);";
         using var connection = new SqlConnection(_connectionString);
         using var command = new SqlCommand(sql, connection);
@@ -137,6 +137,7 @@ public class ScheduledRideRepository : IScheduledRideRepository
         command.Parameters.AddWithValue("@VehicleType", (object?)ride.VehicleType ?? DBNull.Value);
         command.Parameters.AddWithValue("@PaymentMethod", (object?)ride.PaymentMethod ?? DBNull.Value);
         command.Parameters.AddWithValue("@EstimatedCost", (object?)ride.EstimatedCost ?? DBNull.Value);
+        command.Parameters.AddWithValue("@CurrencyCode", (object?)ride.CurrencyCode ?? DBNull.Value);
         await connection.OpenAsync();
         return (int)(await command.ExecuteScalarAsync())!;
     }
@@ -215,6 +216,7 @@ public class ScheduledRideRepository : IScheduledRideRepository
         VehicleType = r.IsDBNull("VehicleType") ? null : r.GetString("VehicleType"),
         PaymentMethod = r.IsDBNull("PaymentMethod") ? null : r.GetString("PaymentMethod"),
         EstimatedCost = r.IsDBNull("EstimatedCost") ? null : r.GetDecimal("EstimatedCost"),
+        CurrencyCode = r.IsDBNull("CurrencyCode") ? null : r.GetString("CurrencyCode").Trim(),
         Status = r.GetString("Status"),
         CreatedDate = DateTime.SpecifyKind(r.GetDateTime("CreatedDate"), DateTimeKind.Utc),
         AssignedDriverID = r.IsDBNull("AssignedDriverID") ? null : r.GetInt32("AssignedDriverID"),

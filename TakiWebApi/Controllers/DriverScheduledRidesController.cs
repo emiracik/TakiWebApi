@@ -154,6 +154,7 @@ public class DriverScheduledRidesController : ControllerBase
                 x.Ride.VehicleType,
                 x.Ride.PaymentMethod,
                 x.Ride.EstimatedCost,
+                currencyCode = x.Ride.CurrencyCode ?? "TRY",
                 areaLabel = x.Area!.Value.Label,
                 distanceToAreaKm = Math.Round(x.Area.Value.Km, 1),
             });
@@ -258,7 +259,10 @@ public class DriverScheduledRidesController : ControllerBase
         });
         // Ücret ve para birimi: bölge tarifesi (Migrations/017); plandaki tahmini ücret varsa o tutar.
         var quote = await _matching.FareQuoteAsync(route.DistanceKm, ride.VehicleType, ride.PickupLatitude, ride.PickupLongitude);
-        var cost = ride.EstimatedCost ?? quote.Amount;
+        // Plandaki tutar başka para biriminde hesaplanmışsa (o arada tarife değişti) geçersiz: güncel tarife.
+        var cost = ride.EstimatedCost is decimal planned && (ride.CurrencyCode ?? "TRY") == quote.Currency
+            ? planned
+            : quote.Amount;
 
         var request = await _matching.CreateMatchingRequestAsync(new MatchingRequest
         {

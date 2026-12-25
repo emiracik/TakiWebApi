@@ -30,6 +30,10 @@ public class ScheduledRide
 
     public decimal? EstimatedCost { get; set; }
 
+    /// <summary>EstimatedCost'un para birimi (Migrations/019). Sunucu yazar; istemciden gelen yok sayılır.
+    /// Eski kayıtlarda null (hepsi TRY).</summary>
+    public string? CurrencyCode { get; set; }
+
     /// <summary>Scheduled | Assigned | Started | Reminded | Cancelled (Migrations/009).</summary>
     public string Status { get; set; } = "Scheduled";
     public DateTime CreatedDate { get; set; }

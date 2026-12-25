@@ -210,14 +210,16 @@ public class ServiceAreaService : IServiceAreaService
     {
         await using var c = new SqlConnection(_cs);
         await c.OpenAsync();
-        // Tarife para birimi: MatchingRepository.PublishedTariffAsync ile aynı sıra (ekonomi sınıfı).
+        // Tarife para birimi: MatchingRepository.PublishedTariffAsync ile aynı sıra; önce ekonomi,
+        // ekonomi yoksa yayımlı herhangi bir sınıf (iş 61: tek sınıf tanımlıyken "tarife yok" denmesin).
         await using var cmd = new SqlCommand(
             "SELECT TOP 1 z.ZoneId, z.Name, sc.CountryCode, sc.CurrencyCode, " +
             "(SELECT TOP 1 t.CurrencyCode FROM dbo.FareTariffs t JOIN dbo.FareZones z2 ON z2.ZoneId = t.ZoneId " +
-            " WHERE t.VehicleClass = 'economy' AND t.Status = 'Published' " +
+            " WHERE t.Status = 'Published' " +
             " AND t.ValidFromUtc <= SYSUTCDATETIME() AND (t.ValidToUtc IS NULL OR t.ValidToUtc > SYSUTCDATETIME()) " +
             " AND " + ZoneMatchSql.Replace("z.", "z2.") + " " +
-            " ORDER BY " + ZoneOrderSql.Replace("z.", "z2.") + ", t.ValidFromUtc DESC, t.Version DESC) " +
+            " ORDER BY CASE WHEN t.VehicleClass = 'economy' THEN 0 ELSE 1 END, " +
+            ZoneOrderSql.Replace("z.", "z2.") + ", t.ValidFromUtc DESC, t.Version DESC) " +
             "FROM dbo.FareZones z JOIN dbo.ServiceCountries sc ON sc.CountryId = z.CountryId WHERE " + ZoneMatchSql +
             " ORDER BY " + ZoneOrderSql + ", z.ZoneId", c);
         AddPoint(cmd, latitude, longitude);

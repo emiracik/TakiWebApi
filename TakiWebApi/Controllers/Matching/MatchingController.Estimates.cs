@@ -44,6 +44,20 @@ public partial class MatchingController
             fares[type] = quote.Amount;
             currencies[type] = quote.Currency;
         }
+        // unavailable (yeni, isteğe bağlı — iş 61): bölgenin yerel para biriminde yayımlı tarifesi
+        // olmayan sınıflar (ücretleri TRY sabitlerinden çıkıyor, ör. Bakü'de ₺350). Yeni uygulama bu
+        // sınıflarda fiyat göstermez ve seçtirmez. fares/currencies/currencyCode eskisi gibi (iş 52).
+        var unavailable = new List<string>();
+        try
+        {
+            var zone = await Area.ZoneAtAsync(req.PickupLatitude, req.PickupLongitude);
+            if (zone != null)
+                unavailable.AddRange(currencies.Where(c => c.Value != zone.CountryCurrency).Select(c => c.Key));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Ücret önizlemesinde bölge okunamadı; tüm sınıflar açık bırakıldı.");
+        }
         return Ok(new
         {
             distanceKm = route.DistanceKm,
@@ -52,6 +66,7 @@ public partial class MatchingController
             fares,
             currencies,
             currencyCode = currencies["economy"],
+            unavailable,
         });
     }
 
