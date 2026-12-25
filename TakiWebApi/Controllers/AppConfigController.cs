@@ -106,7 +106,7 @@ public class AppConfigController : ControllerBase
             await using var cmd = new SqlCommand(
                 "IF COL_LENGTH(N'dbo.FAQs', N'Audience') IS NOT NULL " +
                 "EXEC sp_executesql N'SELECT Question, Answer FROM dbo.FAQs " +
-                "WHERE IsActive=1 AND ISNULL(IsDeleted,0)=0 AND Audience IN (@A, ''all'') AND LanguageCode=@L " +
+                "WHERE IsActive=1 AND ISNULL(IsDeleted,0)=0 AND ISNULL(NULLIF(Audience, ''''), ''all'') IN (@A, ''all'') AND LanguageCode=@L " +
                 "ORDER BY ISNULL(SortOrder, 2147483647), FAQID', N'@A varchar(20), @L varchar(5)', @A=@A, @L=@L", c);
             cmd.Parameters.AddWithValue("@A", audience);
             cmd.Parameters.AddWithValue("@L", lang);
